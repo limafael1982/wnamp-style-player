@@ -61,4 +61,8 @@ public:
     virtual void setEqEnabled(bool on) = 0;
     virtual void setEqPreamp(float db) = 0;
     virtual void setEqBand(int band0to9, float db) = 0;
+
+    // Spotify login for `spotify:track:...` URIs: a short-lived access token with the 'streaming'
+    // scope. Takes effect for the next track that is opened; call again whenever it is refreshed.
+    virtual void setSpotifyAccessToken(const std::wstring& token) = 0;
 };

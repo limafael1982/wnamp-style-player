@@ -25,11 +25,17 @@ constexpr int kIdStationUrl = 32;
 constexpr int kIdStationAdd = 33;
 constexpr int kIdStationUpdate = 34;
 constexpr int kIdStationRemove = 35;
+constexpr int kIdSpotifyClientId = 40;
+constexpr int kIdSpotifyRedirect = 41;
+constexpr int kIdSpotifyConnect = 42;
+constexpr int kIdSpotifyDisconnect = 43;
+constexpr int kIdSpotifyPlaybackId = 44;
+constexpr int kIdSpotifyPlaybackSecret = 45;
 
 // main.bmp is 275px wide; titlebar.bmp's active strip starts at x=27 (see loadSkinPreview).
 constexpr int kSkinMainW = 275;
 
-enum class Page { Skin = 0, Behavior = 1, Radios = 2 };
+enum class Page { Skin = 0, Behavior = 1, Radios = 2, Spotify = 3 };
 
 struct State {
     HWND hwnd = nullptr;
@@ -68,6 +74,20 @@ struct State {
     HWND stationUpdateBtn = nullptr;
     HWND stationRemoveBtn = nullptr;
     std::vector<radio::Station> stations;
+
+    // Spotify page.
+    HWND spotifyIdLabel = nullptr;
+    HWND spotifyIdEdit = nullptr;
+    HWND spotifyRedirectLabel = nullptr;
+    HWND spotifyRedirectEdit = nullptr;  // read-only, so the URI can be selected and copied
+    HWND spotifyHelp = nullptr;
+    HWND spotifyConnectBtn = nullptr;
+    HWND spotifyDisconnectBtn = nullptr;
+    HWND spotifyStatus = nullptr;
+    HWND spotifyPlaybackIdLabel = nullptr;
+    HWND spotifyPlaybackIdEdit = nullptr;
+    HWND spotifyPlaybackSecretLabel = nullptr;
+    HWND spotifyPlaybackSecretEdit = nullptr;
 };
 
 std::unique_ptr<State> g_state;
@@ -86,7 +106,11 @@ void applyFont(State& st) {
                           DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
     for (HWND h : {st.sidebar, st.skinLabel, st.skinName, st.skinList, st.skinApplyBtn, st.skinBrowseBtn, st.trayCheck,
                    st.backgroundCheck, st.stationList, st.stationNameLabel, st.stationNameEdit, st.stationUrlLabel,
-                   st.stationUrlEdit, st.stationAddBtn, st.stationUpdateBtn, st.stationRemoveBtn})
+                   st.stationUrlEdit, st.stationAddBtn, st.stationUpdateBtn, st.stationRemoveBtn,
+                   st.spotifyIdLabel, st.spotifyIdEdit, st.spotifyRedirectLabel, st.spotifyRedirectEdit,
+                   st.spotifyHelp, st.spotifyConnectBtn, st.spotifyDisconnectBtn, st.spotifyStatus,
+                   st.spotifyPlaybackIdLabel, st.spotifyPlaybackIdEdit, st.spotifyPlaybackSecretLabel,
+                   st.spotifyPlaybackSecretEdit})
         if (h) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(st.font), TRUE);
 }
 
@@ -187,8 +211,24 @@ void commitStations(State& st) {
     if (st.callbacks.setStations) st.callbacks.setStations(st.stations);
 }
 
+void refreshSpotifyStatus(State& st) {
+    if (!st.spotifyStatus) return;
+    const std::wstring text = st.callbacks.getSpotifyStatus ? st.callbacks.getSpotifyStatus() : std::wstring();
+    SetWindowTextW(st.spotifyStatus, text.c_str());
+}
+
 void loadFromCallbacks(State& st) {
     updateSkinNameLabel(st);
+    if (st.spotifyIdEdit) {
+        if (st.callbacks.getSpotifyClientId) SetWindowTextW(st.spotifyIdEdit, st.callbacks.getSpotifyClientId().c_str());
+        if (st.callbacks.getSpotifyRedirectUri)
+            SetWindowTextW(st.spotifyRedirectEdit, st.callbacks.getSpotifyRedirectUri().c_str());
+        if (st.callbacks.getSpotifyPlaybackClientId && st.spotifyPlaybackIdEdit)
+            SetWindowTextW(st.spotifyPlaybackIdEdit, st.callbacks.getSpotifyPlaybackClientId().c_str());
+        if (st.callbacks.getSpotifyPlaybackClientSecret && st.spotifyPlaybackSecretEdit)
+            SetWindowTextW(st.spotifyPlaybackSecretEdit, st.callbacks.getSpotifyPlaybackClientSecret().c_str());
+        refreshSpotifyStatus(st);
+    }
     if (st.callbacks.getSkinDirs) st.skinDirs = st.callbacks.getSkinDirs();
     if (st.skinList) refreshSkinList(st);
     if (st.callbacks.getShowTrayIcon)
@@ -206,13 +246,18 @@ void loadFromCallbacks(State& st) {
 
 void showPage(State& st, Page page) {
     st.page = page;
-    const int show[3] = {page == Page::Skin, page == Page::Behavior, page == Page::Radios};
+    const int show[4] = {page == Page::Skin, page == Page::Behavior, page == Page::Radios, page == Page::Spotify};
     for (HWND h : {st.skinLabel, st.skinName, st.skinList, st.skinApplyBtn, st.skinBrowseBtn})
         ShowWindow(h, show[0] ? SW_SHOW : SW_HIDE);
     for (HWND h : {st.trayCheck, st.backgroundCheck}) ShowWindow(h, show[1] ? SW_SHOW : SW_HIDE);
     for (HWND h : {st.stationList, st.stationNameLabel, st.stationNameEdit, st.stationUrlLabel, st.stationUrlEdit,
                    st.stationAddBtn, st.stationUpdateBtn, st.stationRemoveBtn})
         ShowWindow(h, show[2] ? SW_SHOW : SW_HIDE);
+    for (HWND h : {st.spotifyIdLabel, st.spotifyIdEdit, st.spotifyRedirectLabel, st.spotifyRedirectEdit,
+                   st.spotifyHelp, st.spotifyConnectBtn, st.spotifyDisconnectBtn, st.spotifyStatus,
+                   st.spotifyPlaybackIdLabel, st.spotifyPlaybackIdEdit, st.spotifyPlaybackSecretLabel,
+                   st.spotifyPlaybackSecretEdit})
+        ShowWindow(h, show[3] ? SW_SHOW : SW_HIDE);
     InvalidateRect(st.hwnd, nullptr, TRUE);  // the preview panel is custom-painted, not a child window
 }
 
@@ -281,6 +326,15 @@ void drawCategoryIcon(HDC dc, int cx, int cy, int size, Page page, COLORREF colo
             Ellipse(dc, cx + half / 2 - 2 * knobR, cy - knobR, cx + half / 2, cy + knobR);
             break;
         }
+        case Page::Spotify: {  // a generic music note (not any service's logo)
+            const int headR = std::max(2, size / 6);
+            const int stemX = cx + size / 8;
+            Ellipse(dc, stemX - 2 * headR, cy + half / 2 - headR, stemX, cy + half / 2 + headR);
+            MoveToEx(dc, stemX, cy + half / 2, nullptr);
+            LineTo(dc, stemX, cy - half);
+            LineTo(dc, stemX + size / 4, cy - half + size / 5);
+            break;
+        }
     }
     SelectObject(dc, oldBrush);
     SelectObject(dc, oldPen);
@@ -338,7 +392,7 @@ void buildControls(State& st, HWND h, HINSTANCE hi) {
                                      LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
                                  scaled(st, 10), scaled(st, 10), scaled(st, 128), scaled(st, 410), h,
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSidebar)), hi, nullptr);
-    for (const wchar_t* name : {L"Skin", L"Behavior", L"Radios"})
+    for (const wchar_t* name : {L"Skin", L"Behavior", L"Radios", L"Spotify"})
         SendMessageW(st.sidebar, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
     SendMessageW(st.sidebar, LB_SETCURSEL, 0, 0);
 
@@ -380,6 +434,39 @@ void buildControls(State& st, HWND h, HINSTANCE hi) {
     st.stationRemoveBtn = makeButton(h, hi, kIdStationRemove, L"Remove", pageX + 2 * (btnW + scaled(st, 8)), btnY,
                                      btnW, scaled(st, 26));
 
+    // Spotify page.
+    st.spotifyIdLabel = makeStatic(h, hi, L"Spotify Client ID:", pageX, scaled(st, 14), pageW, scaled(st, 16));
+    st.spotifyIdEdit = makeEdit(h, hi, kIdSpotifyClientId, pageX, scaled(st, 32), pageW, scaled(st, 22));
+    st.spotifyRedirectLabel =
+        makeStatic(h, hi, L"Redirect URI to register in your Spotify app:", pageX, scaled(st, 66), pageW, scaled(st, 16));
+    st.spotifyRedirectEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                             WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL | ES_READONLY, pageX,
+                                             scaled(st, 84), pageW, scaled(st, 22), h,
+                                             reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSpotifyRedirect)), hi,
+                                             nullptr);
+    st.spotifyPlaybackIdLabel =
+        makeStatic(h, hi, L"Playback Client ID (optional):", pageX, scaled(st, 112), pageW, scaled(st, 16));
+    st.spotifyPlaybackIdEdit = makeEdit(h, hi, kIdSpotifyPlaybackId, pageX, scaled(st, 130), pageW, scaled(st, 22));
+    st.spotifyPlaybackSecretLabel =
+        makeStatic(h, hi, L"Playback Client Secret (only if that app has one):", pageX, scaled(st, 160), pageW,
+                   scaled(st, 16));
+    st.spotifyPlaybackSecretEdit =
+        makeEdit(h, hi, kIdSpotifyPlaybackSecret, pageX, scaled(st, 178), pageW, scaled(st, 22));
+    st.spotifyHelp = makeStatic(
+        h, hi,
+        L"One-time setup (needs a Spotify Premium account):\r\n"
+        L"1. Open developer.spotify.com/dashboard and create an app.\r\n"
+        L"2. Add the Redirect URI above to the app, then add your own Spotify account under User Management.\r\n"
+        L"3. Paste the app's Client ID here and click Connect. Your browser opens so you can approve access.\r\n\r\n"
+        L"Wnamp never sees your Spotify password: the login happens on spotify.com, and only an "
+        L"encrypted access token is kept on this PC.",
+        pageX, scaled(st, 206), pageW, scaled(st, 96));
+    st.spotifyConnectBtn = makeButton(h, hi, kIdSpotifyConnect, L"Connect to Spotify", pageX, scaled(st, 306),
+                                      scaled(st, 150), scaled(st, 26));
+    st.spotifyDisconnectBtn = makeButton(h, hi, kIdSpotifyDisconnect, L"Disconnect", pageX + scaled(st, 160),
+                                         scaled(st, 306), scaled(st, 110), scaled(st, 26));
+    st.spotifyStatus = makeStatic(h, hi, L"", pageX, scaled(st, 342), pageW, scaled(st, 36));
+
     applyFont(st);
     showPage(st, Page::Skin);  // sets the correct WS_VISIBLE state for every control above
 }
@@ -417,6 +504,47 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             } else if (id == kIdBackgroundCheck && code == BN_CLICKED) {
                 const bool checked = SendMessageW(st->backgroundCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
                 if (st->callbacks.setKeepRunningInBackground) st->callbacks.setKeepRunningInBackground(checked);
+            } else if (id == kIdSpotifyConnect && code == BN_CLICKED) {
+                wchar_t buf[256] = {};
+                GetWindowTextW(st->spotifyIdEdit, buf, 256);
+                std::wstring clientId;
+                for (const wchar_t* p = buf; *p; ++p)
+                    if (!std::iswspace(*p)) clientId += *p;
+                const bool looksValid =
+                    clientId.size() == 32 && std::all_of(clientId.begin(), clientId.end(), [](wchar_t c) {
+                        return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F');
+                    });
+                if (!looksValid) {
+                    MessageBoxW(h, L"Paste the Client ID of your Spotify app (32 letters and digits) first.",
+                                L"Spotify", MB_OK | MB_ICONINFORMATION);
+                } else if (st->callbacks.connectSpotify) {
+                    if (st->callbacks.setSpotifyClientId) st->callbacks.setSpotifyClientId(clientId);
+                    wchar_t pbuf[512];
+                    if (st->spotifyPlaybackIdEdit && st->callbacks.setSpotifyPlaybackClientId) {
+                        GetWindowTextW(st->spotifyPlaybackIdEdit, pbuf, 512);
+                        std::wstring pid;
+                        for (const wchar_t* p = pbuf; *p; ++p)
+                            if (!std::iswspace(*p)) pid += *p;
+                        st->callbacks.setSpotifyPlaybackClientId(pid);
+                    }
+                    if (st->spotifyPlaybackSecretEdit && st->callbacks.setSpotifyPlaybackClientSecret) {
+                        GetWindowTextW(st->spotifyPlaybackSecretEdit, pbuf, 512);
+                        st->callbacks.setSpotifyPlaybackClientSecret(pbuf);
+                    }
+                    EnableWindow(st->spotifyConnectBtn, FALSE);
+                    SetWindowTextW(st->spotifyStatus, L"Waiting for you to approve access in the browser...");
+                    st->callbacks.connectSpotify([](const std::wstring& message) {
+                        State* cur = g_state.get();  // the window may have been closed meanwhile
+                        if (!cur || !cur->hwnd || !IsWindow(cur->hwnd)) return;
+                        EnableWindow(cur->spotifyConnectBtn, TRUE);
+                        refreshSpotifyStatus(*cur);
+                        if (!message.empty())
+                            MessageBoxW(cur->hwnd, message.c_str(), L"Spotify", MB_OK | MB_ICONWARNING);
+                    });
+                }
+            } else if (id == kIdSpotifyDisconnect && code == BN_CLICKED) {
+                if (st->callbacks.disconnectSpotify) st->callbacks.disconnectSpotify();
+                refreshSpotifyStatus(*st);
             } else if (id == kIdStationList && code == LBN_SELCHANGE) {
                 loadSelectedStation(*st);
             } else if (id == kIdStationAdd && code == BN_CLICKED) {

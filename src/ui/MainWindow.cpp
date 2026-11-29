@@ -3,6 +3,7 @@
 #include "playlist/PlaylistIo.h"
 #include "radio/Stations.h"
 #include "ui/SettingsWindow.h"
+#include "ui/SpotifySearchWindow.h"
 #include "net/SomaFm.h"
 
 #include <commdlg.h>
@@ -25,6 +26,9 @@ constexpr UINT_PTR kTimerId = 1;
 constexpr UINT_PTR kRenderTimerId = 2;   // render coalescing cooldown
 constexpr UINT_PTR kMarqueeTimerId = 3;  // title scrolling
 constexpr UINT_PTR kVisTimerId = 4;      // spectrum analyzer animation
+constexpr UINT_PTR kSpotifyTimerId = 5;  // keeps the Spotify access token fresh
+constexpr UINT kSpotifyTokenCheckMs = 10 * 60 * 1000;
+constexpr int kSpotifyTokenMinLifeSec = 15 * 60;  // > the check interval, so the engine's token never lapses
 
 // Adds `p` (a file, or every file below a folder whose extension is in `exts`) to `out`.
 void collectMedia(const std::wstring& p, const std::vector<std::wstring>& exts, std::vector<std::wstring>& out) {
@@ -174,11 +178,16 @@ bool MainWindow::create(HINSTANCE hinst) {
             x = rc.left + 6 * scale_;
             y = rc.top + 12 * scale_;
         });
+    spotifyAuth_ = std::make_shared<spotify::Auth>(Settings::configDir() + L"\\spotify.dat");
+    // Playback may use a different Client ID than search: a separate login, a separate store.
+    spotifyPlaybackAuth_ = std::make_shared<spotify::Auth>(Settings::configDir() + L"\\spotify_playback.dat");
+    radioMenu_->setOnOpenSpotify([this] { openSpotifySearch(); });
     engine_.setNotifyWindow(hwnd_);
     engine_.setVolume(volume_);
     engine_.setBalance(balance_);
     SetTimer(hwnd_, kTimerId, 250, nullptr);  // refresh time/position while playing
     SetTimer(hwnd_, kVisTimerId, 25, nullptr);  // spectrum analyzer
+    SetTimer(hwnd_, kSpotifyTimerId, kSpotifyTokenCheckMs, nullptr);
     render();
     return true;
 }
@@ -753,6 +762,12 @@ LRESULT MainWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 if (!shade_ && updateVis()) render();
                 return 0;
             }
+            if (w == kSpotifyTimerId) {
+                if ((spotifyAuth_ && spotifyAuth_->connected()) ||
+                    (spotifyPlaybackAuth_ && spotifyPlaybackAuth_->connected()))
+                    refreshSpotifyToken(kSpotifyTokenMinLifeSec, {});
+                return 0;
+            }
             if (w == kMarqueeTimerId) {
                 marqueeOffset_ += 1;
                 render();
@@ -851,6 +866,7 @@ LRESULT MainWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (trayIconActive_) { Shell_NotifyIconW(NIM_DELETE, &trayIcon_); trayIconActive_ = false; }
             saveSettings();
             KillTimer(h, kVisTimerId);
+            KillTimer(h, kSpotifyTimerId);
             KillTimer(h, kTimerId);
             KillTimer(h, kRenderTimerId);
             KillTimer(h, kMarqueeTimerId);
@@ -907,6 +923,19 @@ void MainWindow::applySettings() {
     startEqVisible_ = d.eqVisible;
     startPlVisible_ = d.plVisible;
     if (radioMenu_) radioMenu_->setStations(d.customStations);
+    if (spotifyAuth_) {
+        spotifyAuth_->setClientId(d.spotifyClientId);
+        if (!d.spotifyClientId.empty() && spotifyAuth_->loadStored())
+            refreshSpotifyToken(kSpotifyTokenMinLifeSec, {});
+    }
+    if (spotifyPlaybackAuth_) {
+        // The playback Client ID is registered for its own redirect URI; Strawberry's app, for
+        // example, only accepts http://127.0.0.1:8888/login.
+        spotifyPlaybackAuth_->setRedirect(8888, L"/login");
+        spotifyPlaybackAuth_->setClientSecret(d.spotifyPlaybackClientSecret);
+        spotifyPlaybackAuth_->setClientId(d.spotifyPlaybackClientId);
+        if (!d.spotifyPlaybackClientId.empty()) spotifyPlaybackAuth_->loadStored();
+    }
     updateTrayIcon();
 
     std::vector<std::wstring> saved;
@@ -1001,6 +1030,52 @@ void MainWindow::openSettingsWindow() {
         settings_->data.customStations = stations;
         if (radioMenu_) radioMenu_->setStations(stations);
     };
+    cb.getSpotifyClientId = [this] { return settings_->data.spotifyClientId; };
+    cb.setSpotifyClientId = [this](const std::wstring& id) {
+        settings_->data.spotifyClientId = id;
+        spotifyAuth_->setClientId(id);  // signs out if the ID changed
+        saveSettings();
+    };
+    cb.getSpotifyPlaybackClientId = [this] { return settings_->data.spotifyPlaybackClientId; };
+    cb.setSpotifyPlaybackClientId = [this](const std::wstring& id) {
+        settings_->data.spotifyPlaybackClientId = id;
+        if (spotifyPlaybackAuth_) spotifyPlaybackAuth_->setClientId(id);  // signs out if the ID changed
+        saveSettings();
+    };
+    cb.getSpotifyPlaybackClientSecret = [this] { return settings_->data.spotifyPlaybackClientSecret; };
+    cb.setSpotifyPlaybackClientSecret = [this](const std::wstring& secret) {
+        settings_->data.spotifyPlaybackClientSecret = secret;
+        if (spotifyPlaybackAuth_) spotifyPlaybackAuth_->setClientSecret(secret);
+        saveSettings();
+    };
+    cb.getSpotifyRedirectUri = [] { return spotify::redirectUri(); };
+    cb.getSpotifyStatus = [this]() -> std::wstring {
+        if (!spotifyAuth_ || !spotifyAuth_->connected()) return L"Not connected.";
+        const std::wstring name = spotifyAuth_->displayName();
+        return name.empty() ? L"Connected to Spotify." : L"Connected to Spotify as " + name + L".";
+    };
+    cb.connectSpotify = [this](std::function<void(const std::wstring&)> done) {
+        auto auth = spotifyAuth_;
+        auto ok = std::make_shared<bool>(false);
+        auto message = std::make_shared<std::wstring>();
+        runAsync([auth, ok, message] { *ok = auth->authorize(*message); },
+                 [this, ok, message, done = std::move(done)] {
+                     if (*ok) refreshSpotifyToken(kSpotifyTokenMinLifeSec, {});
+                     // A separate playback Client ID needs its own approval; ask for it right after.
+                     if (*ok && spotifyPlaybackAuth_ && settings_ &&
+                         !settings_->data.spotifyPlaybackClientId.empty() && !spotifyPlaybackAuth_->connected()) {
+                         auto pb = spotifyPlaybackAuth_;
+                         auto pbOk = std::make_shared<bool>(false);
+                         auto pbMsg = std::make_shared<std::wstring>();
+                         runAsync([pb, pbOk, pbMsg] { *pbOk = pb->authorize(*pbMsg); },
+                                  [this, pbOk, pbMsg] {
+                                      if (*pbOk) refreshSpotifyToken(kSpotifyTokenMinLifeSec, {});
+                                  });
+                     }
+                     if (done) done(*message);
+                 });
+    };
+    cb.disconnectSpotify = [this] { spotifyAuth_->disconnect(); };
     SettingsWindow::show(hwnd_, hinst_, cb);
 }
 
@@ -1142,6 +1217,67 @@ void MainWindow::playUrl(const std::wstring& url, const std::wstring& title) {
 
 void MainWindow::showRadioMenu() {
     radioMenu_->show(hwnd_);
+}
+
+void MainWindow::refreshSpotifyToken(int minRemainingSec,
+                                     std::function<void(bool ok, const std::wstring& error)> done) {
+    // Playback prefers the dedicated playback login when one is configured and connected.
+    auto auth = (spotifyPlaybackAuth_ && spotifyPlaybackAuth_->connected()) ? spotifyPlaybackAuth_ : spotifyAuth_;
+    if (!auth || !auth->connected()) {
+        if (done) done(false, L"Not connected to Spotify. Connect in Settings > Spotify.");
+        return;
+    }
+    auto token = std::make_shared<std::wstring>();
+    auto error = std::make_shared<std::wstring>();
+    auto ok = std::make_shared<bool>(false);
+    runAsync([auth, token, error, ok, minRemainingSec] { *ok = auth->freshToken(*token, *error, minRemainingSec); },
+             [this, token, error, ok, done = std::move(done)] {
+                 if (*ok) engine_.setSpotifyAccessToken(*token);
+                 if (done) done(*ok, *error);
+             });
+}
+
+void MainWindow::openSpotifySearch() {
+    if (!spotifyAuth_ || !spotifyAuth_->connected()) {
+        MessageBoxW(hwnd_, L"Connect your Spotify account first (Settings > Spotify).", L"Spotify",
+                    MB_OK | MB_ICONINFORMATION);
+        openSettingsWindow();
+        return;
+    }
+    SpotifySearchWindow::Callbacks cb;
+    cb.search = [this, auth = spotifyAuth_](const std::wstring& query, int offset,
+                                            SpotifySearchWindow::SearchDone done) {
+        auto result = std::make_shared<SpotifySearchWindow::SearchResult>();
+        runAsync(
+            [auth, query, offset, result] {
+                std::wstring token;
+                if (!auth->freshToken(token, result->error)) return;  // result->ok stays false
+                result->ok = spotify::searchTracks(token, query, offset, result->tracks, result->hasMore,
+                                                   result->error);
+            },
+            [result, done = std::move(done)] { done(std::move(*result)); });
+    };
+    cb.play = [this](const spotify::Track& track) { playSpotifyTrack(track); };
+    SpotifySearchWindow::show(hwnd_, hinst_, std::move(cb));
+}
+
+void MainWindow::playSpotifyTrack(const spotify::Track& track) {
+    const std::wstring uri = track.uri;
+    const std::wstring title = track.artist.empty() ? track.title : track.artist + L" - " + track.title;
+    const double durationSec = track.durationMs / 1000.0;
+    // A token valid for a few more minutes is enough to start a track.
+    refreshSpotifyToken(120, [this, uri, title, durationSec](bool ok, const std::wstring& error) {
+        if (!ok) {
+            MessageBoxW(hwnd_, error.c_str(), L"Spotify", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        playUrl(uri, title);
+        const int index = playlist_.current();
+        if (index >= 0 && durationSec > 0) {
+            playlist_.setDuration(size_t(index), durationSec);
+            if (plWin_) plWin_->refresh();
+        }
+    });
 }
 
 bool MainWindow::onKey(WPARAM vk, bool alt) {

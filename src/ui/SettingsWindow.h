@@ -26,6 +26,10 @@ public:
     using SkinDirsGetter = std::function<std::vector<std::wstring>()>;
     using SkinApplier = std::function<void(const std::wstring&)>;
     using SkinImporter = std::function<bool(const std::wstring& sourcePath, std::wstring& err)>;
+    using StringSetter = std::function<void(const std::wstring&)>;
+    // Starts the Spotify browser login. The work is asynchronous; `done` is called later on the
+    // UI thread with a message to show (empty on success is fine: the status line refreshes).
+    using SpotifyConnector = std::function<void(std::function<void(const std::wstring& message)> done)>;
 
     struct Callbacks {
         StringGetter currentSkinPath;  // full path of the applied skin, for display + list highlight
@@ -40,6 +44,19 @@ public:
 
         StationsGetter getStations;
         StationsSetter setStations;
+
+        // Spotify page. Login is done in the browser (OAuth); the player never asks for a password.
+        StringGetter getSpotifyClientId;
+        StringSetter setSpotifyClientId;
+        // Optional second Client ID used only for playback; empty means "use the one above".
+        StringGetter getSpotifyPlaybackClientId;
+        StringSetter setSpotifyPlaybackClientId;
+        StringGetter getSpotifyPlaybackClientSecret;
+        StringSetter setSpotifyPlaybackClientSecret;
+        StringGetter getSpotifyRedirectUri;  // the URI the user must register in their Spotify app
+        StringGetter getSpotifyStatus;       // "Connected as ..." / "Not connected"
+        SpotifyConnector connectSpotify;
+        std::function<void()> disconnectSpotify;
     };
 
     // Opens the window (or brings an already-open one to front and refreshes its

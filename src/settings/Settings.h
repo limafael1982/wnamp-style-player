@@ -27,6 +27,14 @@ struct SettingsData {
 
     bool showTrayIcon = true;
     bool keepRunningInBackground = false;
+    // Client ID of the user's own Spotify developer app (not a secret). The login itself is never
+    // stored here: the refresh token lives encrypted in %APPDATA%\wnamp\spotify.dat.
+    std::wstring spotifyClientId;
+    // Optional second Client ID used only for playback (the token handed to spotifyaudiosrc).
+    // Search keeps using spotifyClientId above. The secret is only needed when that Client ID
+    // belongs to a confidential app; it is stored in settings.ini, which is never committed.
+    std::wstring spotifyPlaybackClientId;
+    std::wstring spotifyPlaybackClientSecret;
     // User-editable radio station list. Seeded from the built-in defaults the first
     // time settings.ini is written; after that, whatever the user saved (add/edit/
     // remove, including an intentionally empty list) is kept as-is.

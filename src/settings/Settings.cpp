@@ -282,6 +282,9 @@ bool Settings::load() {
         }
         else if (key == "showtrayicon") { if (parseBool(val, boolVal)) loaded.showTrayIcon = boolVal; }
         else if (key == "keeprunningbackground") { if (parseBool(val, boolVal)) loaded.keepRunningInBackground = boolVal; }
+        else if (key == "spotifyclientid") loaded.spotifyClientId = toWide(val);
+        else if (key == "spotifyplaybackclientid") loaded.spotifyPlaybackClientId = toWide(val);
+        else if (key == "spotifyplaybackclientsecret") loaded.spotifyPlaybackClientSecret = toWide(val);
         else if (key == "radiocount") {
             sawRadioCount = true;
             if (parseInt(val, intVal)) stationFields.resize(static_cast<size_t>(std::max(0, intVal)));
@@ -352,6 +355,9 @@ bool Settings::save() const {
     }
     putBool("showtrayicon", current.showTrayIcon);
     putBool("keeprunningbackground", current.keepRunningInBackground);
+    put("spotifyclientid", toUtf8(current.spotifyClientId));
+    put("spotifyplaybackclientid", toUtf8(current.spotifyPlaybackClientId));
+    put("spotifyplaybackclientsecret", toUtf8(current.spotifyPlaybackClientSecret));
     put("radiocount", std::to_string(current.customStations.size()));
     for (size_t i = 0; i < current.customStations.size(); ++i) {
         const std::string base = "radio" + std::to_string(i);

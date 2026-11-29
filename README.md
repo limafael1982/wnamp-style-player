@@ -45,6 +45,20 @@ using a no-op audio engine (skins load and the UI works, but nothing plays).
 
 miniz is fetched automatically via CMake `FetchContent` on first configure (needs network).
 
+## Spotify (Premium)
+
+Radio menu > **Spotify...** opens a search window; double-click a track to play it.
+Playback uses the `spotifyaudiosrc` element from gst-plugins-rs, so your GStreamer runtime must
+include `gstspotify.dll` (the Strawberry MSVC build does). One-time setup:
+
+1. Create an app at <https://developer.spotify.com/dashboard> (the owner needs Premium).
+2. Add `http://127.0.0.1:8898/callback` as a Redirect URI, and add your own Spotify account under
+   *User Management*.
+3. In Wnamp: Settings > Spotify, paste the app's Client ID and click *Connect to Spotify*.
+
+The player never sees your Spotify password. The browser login returns an OAuth token; only the
+refresh token is stored, encrypted with Windows DPAPI in `%APPDATA%\wnamp\spotify.dat`.
+
 ## Layout
 
 - `src/audio/` — the `IEngine` interface plus the GStreamer and null engine implementations.
@@ -56,6 +70,7 @@ miniz is fetched automatically via CMake `FetchContent` on first configure (need
 - `src/playlist/` — playlist model and `.m3u`/`.m3u8`/`.pls` I/O.
 - `src/net/` — a small WinHTTP client and the SomaFM channel-list/stream-resolution code.
 - `src/radio/` — built-in stations (`Stations.h`) and the "Radio..." popup menu (`RadioMenu`).
+- `src/spotify/` — Spotify login (OAuth + PKCE through the browser) and track search.
 - `src/settings/` — persistent settings.
 - `tools/make_default_skin.py` — generates the original default skin shipped in `data/`.
 

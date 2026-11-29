@@ -82,12 +82,21 @@ add_executable(wnamp WIN32
   src/radio/Stations.h
   src/radio/RadioMenu.h
   src/radio/RadioMenu.cpp
+  src/net/Json.h
+  src/spotify/Text.h
+  src/spotify/SpotifyAuth.h
+  src/spotify/SpotifyAuth.cpp
+  src/spotify/SpotifyApi.h
+  src/spotify/SpotifyApi.cpp
+  src/ui/SpotifySearchWindow.h
+  src/ui/SpotifySearchWindow.cpp
   resources/app.manifest
   resources/app.rc)
 
 target_include_directories(wnamp PRIVATE src)
 target_compile_definitions(wnamp PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(wnamp PRIVATE wnamp_audio miniz user32 gdi32 ole32 windowscodecs comdlg32 shell32 uuid winhttp)
+target_link_libraries(wnamp PRIVATE wnamp_audio miniz user32 gdi32 ole32 windowscodecs comdlg32 shell32 uuid winhttp
+                      ws2_32 bcrypt crypt32 comctl32)
 if(MSVC)
   target_compile_options(wnamp PRIVATE /W4 /utf-8 /permissive-)
 endif()

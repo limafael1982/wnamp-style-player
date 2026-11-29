@@ -77,6 +77,7 @@ bool readFile(const std::wstring& path, std::string& out) {
 // Resolves an entry against the playlist's folder unless it is absolute or a URL.
 std::wstring resolveEntry(const std::wstring& entry, const std::filesystem::path& baseDir) {
     if (entry.find(L"://") != std::wstring::npos) return entry;  // stream URL
+    if (entry.rfind(L"spotify:", 0) == 0) return entry;           // spotify:track:<id> is a URI, not a path
     std::wstring normalized = entry;
     std::replace(normalized.begin(), normalized.end(), L'/', L'\\');
     std::filesystem::path entryPath(normalized);

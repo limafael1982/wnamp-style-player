@@ -39,6 +39,10 @@ public:
     // user's saved/edited list) calls this.
     void setStations(std::vector<radio::Station> stations) { stations_ = std::move(stations); }
 
+    // Adds a "Spotify..." entry that calls `open` (the caller shows the Spotify search window).
+    // Without it the entry is not shown, so RadioMenu stays usable on its own.
+    void setOnOpenSpotify(std::function<void()> open) { onOpenSpotify_ = std::move(open); }
+
 private:
     void onCommand(UINT cmd);
     void loadSomaChannels();
@@ -48,6 +52,7 @@ private:
     RunAsync runAsync_;
     OnSelect onSelect_;
     Anchor anchor_;
+    std::function<void()> onOpenSpotify_;
     std::vector<radio::Station> stations_ = radio::builtinStations();
     std::vector<net::RadioChannel> somaChannels_;
     bool somaLoading_ = false;

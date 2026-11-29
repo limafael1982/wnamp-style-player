@@ -34,6 +34,7 @@ public:
     void setEqEnabled(bool) override {}
     void setEqPreamp(float) override {}
     void setEqBand(int, float) override {}
+    void setSpotifyAccessToken(const std::wstring&) override {}
 
 private:
     void notify() {

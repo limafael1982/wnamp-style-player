@@ -13,6 +13,8 @@
 #include "radio/RadioMenu.h"
 #include "playlist/Playlist.h"
 #include "settings/Settings.h"
+#include "spotify/SpotifyApi.h"
+#include "spotify/SpotifyAuth.h"
 #include "ui/EqWindow.h"
 #include "ui/PlaylistWindow.h"
 #include "skin/Skin.h"
@@ -88,6 +90,11 @@ private:
     void toggleEq();
     void showMenu();
     void showRadioMenu();
+    void openSpotifySearch();
+    void playSpotifyTrack(const spotify::Track& track);
+    // Gets a fresh Spotify access token on a worker thread, hands it to the engine, then calls
+    // `done` on the UI thread (ok=false: `error` says why). `done` may be empty.
+    void refreshSpotifyToken(int minRemainingSec, std::function<void(bool ok, const std::wstring& error)> done);
     void openSettingsWindow();
     void updateTrayIcon();
     void showTrayContextMenu();
@@ -114,6 +121,9 @@ private:
     void drawStateIndicator();
 
     std::unique_ptr<RadioMenu> radioMenu_;
+    std::shared_ptr<spotify::Auth> spotifyAuth_;  // shared: worker threads keep it alive past this window
+    // Used only for the token handed to spotifyaudiosrc; falls back to spotifyAuth_ when unset.
+    std::shared_ptr<spotify::Auth> spotifyPlaybackAuth_;
     IEngine& engine_;
     HWND hwnd_ = nullptr;
     std::shared_ptr<Skin> skin_;

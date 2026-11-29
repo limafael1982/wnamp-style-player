@@ -38,6 +38,25 @@ gchar* uriFromPath(const std::wstring& path) {
     return uri;
 }
 
+// Appends one line to wnamp_audio.log next to the exe (diagnostics only; never pass tokens in).
+void logAudio(const std::string& utf8Line) {
+    wchar_t exePath[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::wstring logPath = exePath;
+    const size_t slashPos = logPath.find_last_of(L"\\/");
+    logPath = (slashPos == std::wstring::npos ? L"" : logPath.substr(0, slashPos + 1)) + L"wnamp_audio.log";
+    HANDLE file = CreateFileW(logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER fileSize{};
+    GetFileSizeEx(file, &fileSize);
+    if (fileSize.QuadPart > 200000) { CloseHandle(file); DeleteFileW(logPath.c_str()); return; }
+    const std::string line = utf8Line + "\r\n";
+    DWORD written = 0;
+    WriteFile(file, line.data(), DWORD(line.size()), &written, nullptr);
+    CloseHandle(file);
+}
+
 class GStreamerEngine final : public IEngine {
 public:
     GStreamerEngine() = default;
@@ -88,6 +107,7 @@ public:
         }
 
         g_signal_connect(playbin_, "about-to-finish", G_CALLBACK(&GStreamerEngine::onAboutToFinish), this);
+        g_signal_connect(playbin_, "source-setup", G_CALLBACK(&GStreamerEngine::onSourceSetup), this);
 
         // No GLib main loop: handle bus messages synchronously on the posting thread,
         // and forward them to the UI with PostMessage.
@@ -145,6 +165,7 @@ public:
         if (!uri) return false;
         discover(uri, path);
         remote_ = isRemote(path);
+        if (path.rfind(L"spotify:", 0) == 0) logAudio(std::string("open ") + uri);  // a track id, not a secret
         clearSpectrum();
         gst_element_set_state(playbin_, GST_STATE_NULL);
         eos_ = false;
@@ -238,6 +259,11 @@ public:
         gint64 d = 0;
         if (!gst_element_query_duration(playbin_, GST_FORMAT_TIME, &d) || d < 0) return 0;
         return double(d) / GST_SECOND;
+    }
+
+    void setSpotifyAccessToken(const std::wstring& token) override {
+        std::lock_guard<std::mutex> lk(infoMutex_);
+        spotifyToken_ = toUtf8(token);
     }
 
     void setVolume(float v) override { g_object_set(playbin_, "volume", double(std::clamp(v, 0.0f, 1.0f)), nullptr); }
@@ -394,6 +420,27 @@ private:
         }
     }
 
+    // Fires when playbin creates the source element for a URI. For spotify:track:... that is the
+    // gst-plugins-rs "spotifyaudiosrc", which needs the account's access token before it starts.
+    static void onSourceSetup(GstElement*, GstElement* source, gpointer self) {
+        GstElementFactory* factory = gst_element_get_factory(source);
+        if (!factory ||
+            g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)), "spotifyaudiosrc") != 0)
+            return;
+        auto* engine = static_cast<GStreamerEngine*>(self);
+        std::string token;
+        {
+            std::lock_guard<std::mutex> lk(engine->infoMutex_);
+            token = engine->spotifyToken_;
+        }
+        logAudio(std::string("spotify source created; access token ") + (token.empty() ? "MISSING" : "set"));
+        GObjectClass* sourceClass = G_OBJECT_GET_CLASS(source);
+        if (!token.empty() && g_object_class_find_property(sourceClass, "access-token"))
+            g_object_set(source, "access-token", token.c_str(), nullptr);
+        if (g_object_class_find_property(sourceClass, "bitrate"))
+            g_object_set(source, "bitrate", 2, nullptr);  // enum value 2 = 320 kbit/s (Premium)
+    }
+
     // Streaming thread: swap in the queued URI for gapless playback.
     static void onAboutToFinish(GstElement* playbin, gpointer self) {
         auto* engine = static_cast<GStreamerEngine*>(self);
@@ -450,16 +497,35 @@ private:
             case GST_MESSAGE_ELEMENT:
                 engine->handleElementMessage(message);
                 break;
-            case GST_MESSAGE_ERROR:
+            case GST_MESSAGE_ERROR: {
+                GError* err = nullptr;
+                gchar* debugInfo = nullptr;
+                gst_message_parse_error(message, &err, &debugInfo);
+                logAudio(std::string("ERROR from ") + (message->src ? GST_OBJECT_NAME(message->src) : "?") + ": " +
+                         (err ? err->message : "?") + " | " + (debugInfo ? debugInfo : ""));
+                if (err) g_error_free(err);
+                g_free(debugInfo);
                 engine->state_ = EngineState::Stopped;
                 engine->notify(EngineEvent::Error);
                 break;
+            }
+            case GST_MESSAGE_WARNING: {
+                GError* warn = nullptr;
+                gchar* debugInfo = nullptr;
+                gst_message_parse_warning(message, &warn, &debugInfo);
+                logAudio(std::string("WARNING from ") + (message->src ? GST_OBJECT_NAME(message->src) : "?") + ": " +
+                         (warn ? warn->message : "?") + " | " + (debugInfo ? debugInfo : ""));
+                if (warn) g_error_free(warn);
+                g_free(debugInfo);
+                break;
+            }
             default: break;
         }
         return GST_BUS_DROP;
     }
 
     GstElement* playbin_ = nullptr;
+    std::string spotifyToken_;  // guarded by infoMutex_
     GstElement* equalizer_ = nullptr;
     GstElement* panorama_ = nullptr;
     GstElement* spectrumElement_ = nullptr;

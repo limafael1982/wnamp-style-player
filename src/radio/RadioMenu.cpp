@@ -4,6 +4,7 @@
 
 namespace {
 constexpr UINT kCmdSomaLoad = 800;
+constexpr UINT kCmdSpotify = 801;
 constexpr UINT kCmdBuiltinBase = 900;
 constexpr UINT kCmdSomaBase = 1000;
 }  // namespace
@@ -20,6 +21,7 @@ void RadioMenu::show(HWND owner) {
     for (size_t i = 0; i < builtins.size(); ++i)
         AppendMenuW(menu, MF_STRING, UINT(kCmdBuiltinBase + i), builtins[i].title.c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    if (onOpenSpotify_) AppendMenuW(menu, MF_STRING, kCmdSpotify, L"Spotify...");
 
     HMENU soma = nullptr;  // owned by `menu` once attached; destroyed with it
     if (somaChannels_.empty()) {
@@ -54,6 +56,8 @@ void RadioMenu::onCommand(UINT cmd) {
     const auto& builtins = stations_;
     if (cmd == kCmdSomaLoad) {
         loadSomaChannels();
+    } else if (cmd == kCmdSpotify) {
+        if (onOpenSpotify_) onOpenSpotify_();
     } else if (cmd >= kCmdSomaBase && cmd - kCmdSomaBase < somaChannels_.size()) {
         selectSoma(somaChannels_[cmd - kCmdSomaBase]);
     } else if (cmd >= kCmdBuiltinBase && cmd - kCmdBuiltinBase < builtins.size()) {
