@@ -47,7 +47,9 @@ miniz is fetched automatically via CMake `FetchContent` on first configure (need
 
 ## Spotify (Premium)
 
-Radio menu > **Spotify...** opens a search window; double-click a track to play it.
+Radio menu > **Spotify...** opens a window with two tabs: **Tracks** (search, double-click to play) and
+**Playlists** (your own playlists, or a public playlist search; open one to play a track or *Play all*).
+Playlists need the `playlist-read-private` permission, so reconnect in Settings > Spotify once after updating.
 Playback uses the `spotifyaudiosrc` element from gst-plugins-rs, so your GStreamer runtime must
 include `gstspotify.dll` (the Strawberry MSVC build does). One-time setup:
 
@@ -70,7 +72,7 @@ refresh token is stored, encrypted with Windows DPAPI in `%APPDATA%\wnamp\spotif
 - `src/playlist/` — playlist model and `.m3u`/`.m3u8`/`.pls` I/O.
 - `src/net/` — a small WinHTTP client and the SomaFM channel-list/stream-resolution code.
 - `src/radio/` — built-in stations (`Stations.h`) and the "Radio..." popup menu (`RadioMenu`).
-- `src/spotify/` — Spotify login (OAuth + PKCE through the browser) and track search.
+- `src/spotify/` — Spotify login (OAuth + PKCE through the browser), track/playlist search and playlist reading.
 - `src/settings/` — persistent settings.
 - `tools/make_default_skin.py` — generates the original default skin shipped in `data/`.
 

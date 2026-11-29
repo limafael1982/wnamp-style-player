@@ -1258,6 +1258,34 @@ void MainWindow::openSpotifySearch() {
             [result, done = std::move(done)] { done(std::move(*result)); });
     };
     cb.play = [this](const spotify::Track& track) { playSpotifyTrack(track); };
+    cb.playlists = [this, auth = spotifyAuth_](const std::wstring& query, int offset,
+                                               SpotifySearchWindow::PlaylistsDone done) {
+        auto result = std::make_shared<SpotifySearchWindow::PlaylistsResult>();
+        runAsync(
+            [auth, query, offset, result] {
+                std::wstring token;
+                if (!auth->freshToken(token, result->error)) return;
+                result->ok = query.empty()
+                                 ? spotify::myPlaylists(token, offset, result->playlists, result->hasMore,
+                                                        result->consumed, result->error)
+                                 : spotify::searchPlaylists(token, query, offset, result->playlists, result->hasMore,
+                                                            result->consumed, result->error);
+            },
+            [result, done = std::move(done)] { done(std::move(*result)); });
+    };
+    cb.playlistTracks = [this, auth = spotifyAuth_](const std::wstring& id, int offset,
+                                                    SpotifySearchWindow::SearchDone done) {
+        auto result = std::make_shared<SpotifySearchWindow::SearchResult>();
+        runAsync(
+            [auth, id, offset, result] {
+                std::wstring token;
+                if (!auth->freshToken(token, result->error)) return;
+                result->ok = spotify::playlistTracks(token, id, offset, result->tracks, result->hasMore,
+                                                     result->consumed, result->error);
+            },
+            [result, done = std::move(done)] { done(std::move(*result)); });
+    };
+    cb.playAll = [this](const std::vector<spotify::Track>& tracks) { playSpotifyTracks(tracks); };
     SpotifySearchWindow::show(hwnd_, hinst_, std::move(cb));
 }
 
@@ -1277,6 +1305,26 @@ void MainWindow::playSpotifyTrack(const spotify::Track& track) {
             playlist_.setDuration(size_t(index), durationSec);
             if (plWin_) plWin_->refresh();
         }
+    });
+}
+
+// Appends the tracks to the playlist and starts the first one.
+void MainWindow::playSpotifyTracks(const std::vector<spotify::Track>& tracks) {
+    if (tracks.empty()) return;
+    refreshSpotifyToken(120, [this, tracks](bool ok, const std::wstring& error) {
+        if (!ok) {
+            MessageBoxW(hwnd_, error.c_str(), L"Spotify", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        const size_t first = playlist_.size();
+        for (const spotify::Track& t : tracks) {
+            const std::wstring title = t.artist.empty() ? t.title : t.artist + L" - " + t.title;
+            playlist_.add(t.uri, title);
+            if (t.durationMs > 0) playlist_.setDuration(playlist_.size() - 1, t.durationMs / 1000.0);
+        }
+        if (plWin_) plWin_->refresh();
+        savePlaylist();
+        playIndex(int(first));
     });
 }
 

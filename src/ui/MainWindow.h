@@ -92,6 +92,7 @@ private:
     void showRadioMenu();
     void openSpotifySearch();
     void playSpotifyTrack(const spotify::Track& track);
+    void playSpotifyTracks(const std::vector<spotify::Track>& tracks);
     // Gets a fresh Spotify access token on a worker thread, hands it to the engine, then calls
     // `done` on the UI thread (ok=false: `error` says why). `done` may be empty.
     void refreshSpotifyToken(int minRemainingSec, std::function<void(bool ok, const std::wstring& error)> done);

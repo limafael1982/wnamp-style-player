@@ -25,7 +25,7 @@ constexpr wchar_t kTokenUrl[] = L"https://accounts.spotify.com/api/token";
 constexpr wchar_t kMeUrl[] = L"https://api.spotify.com/v1/me";
 // 'streaming' is what the GStreamer Spotify source needs; user-read-private lets Spotify tell us
 // whether the account is Premium (the source reports a clear error otherwise).
-constexpr char kScope[] = "streaming user-read-private user-read-email user-library-read user-library-modify user-follow-read user-follow-modify";
+constexpr char kScope[] = "streaming user-read-private user-read-email user-library-read user-library-modify user-follow-read user-follow-modify playlist-read-private playlist-read-collaborative";
 constexpr ULONGLONG kLoginTimeoutMs = 180000;
 
 std::string urlDecode(const std::string& text) {
