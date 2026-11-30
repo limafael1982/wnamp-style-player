@@ -85,6 +85,8 @@ private:
     double position();   // cached engine queries (refreshed at most every ~100 ms)
     double duration();
     void playIndex(int index);
+    void openPlaylistFile(const std::wstring& path);  // replaces the playlist and plays its first track
+    void startIndex(int index);  // the part of playIndex after the Spotify token (if any) is ready
     void doPlay();
     void togglePlaylist();
     void toggleEq();

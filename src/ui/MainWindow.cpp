@@ -408,6 +408,26 @@ void MainWindow::playIndex(int index) {
     cacheTick_ = 0;
     if (index < 0 || size_t(index) >= playlist_.size()) return;
     playlist_.setCurrent(index);
+    if (plWin_) plWin_->showCurrent();
+    // A spotify:track: URI needs a fresh access token on the engine (playlists loaded from a file or
+    // from the previous session never went through the Spotify search window that sets it).
+    if (playlist_.at(size_t(index)).path.rfind(L"spotify:", 0) == 0) {
+        refreshSpotifyToken(120, [this, index](bool ok, const std::wstring& error) {
+            if (!ok) {
+                MessageBoxW(hwnd_, error.c_str(), L"Spotify", MB_OK | MB_ICONWARNING);
+                render();
+                return;
+            }
+            if (playlist_.current() != index) return;  // the user picked another track meanwhile
+            startIndex(index);
+        });
+        return;
+    }
+    startIndex(index);
+}
+
+void MainWindow::startIndex(int index) {
+    if (index < 0 || size_t(index) >= playlist_.size()) return;
     if (!engine_.open(playlist_.at(size_t(index)).path)) { render(); return; }
     refreshTrackInfo();
     if (trackInfo_.durationSec > 0) playlist_.setDuration(size_t(index), trackInfo_.durationSec);
@@ -418,13 +438,28 @@ void MainWindow::playIndex(int index) {
 }
 
 
+void MainWindow::openPlaylistFile(const std::wstring& path) {
+    Playlist loaded;
+    if (addPathsExpandingPlaylists(loaded, {path}) == 0) {
+        MessageBoxW(hwnd_, L"The playlist file is empty or could not be read.", L"Open playlist",
+                    MB_OK | MB_ICONWARNING);
+        return;  // keep the current playlist
+    }
+    engine_.stop();
+    queuedIndex_ = -1;
+    playlist_ = std::move(loaded);
+    if (plWin_) plWin_->resetView();
+    savePlaylist();
+    playIndex(0);
+}
+
 void MainWindow::addToPlaylistAndPlay(const std::vector<std::wstring>& paths) {
     if (paths.empty()) return;
     const size_t first = playlist_.size();
-    playlist_.addMany(paths);
+    addPathsExpandingPlaylists(playlist_, paths);
     if (plWin_) plWin_->refresh();
     savePlaylist();
-    playIndex(int(first));
+    if (playlist_.size() > first) playIndex(int(first));
 }
 
 void MainWindow::onEngineEvent(EngineEvent e) {
@@ -628,7 +663,9 @@ void MainWindow::activate(Ctl id) {
                 patterns += L'*' + e;
             }
             if (patterns.empty()) patterns = L"*.*";
-            std::wstring filter = L"Audio files";
+            patterns += L';';
+            patterns += playlistFilePatterns();
+            std::wstring filter = L"Audio files and playlists";
             filter.push_back(L'\0');
             filter += patterns;
             filter.push_back(L'\0');
@@ -640,7 +677,9 @@ void MainWindow::activate(Ctl id) {
             ofn.lpstrFile = buf;
             ofn.nMaxFile = MAX_PATH * 2;
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
-            if (GetOpenFileNameW(&ofn)) addToPlaylistAndPlay({std::wstring(buf)});
+            if (!GetOpenFileNameW(&ofn)) return;
+            if (isPlaylistFile(buf)) openPlaylistFile(buf);  // like Winamp: a playlist replaces the list
+            else addToPlaylistAndPlay({std::wstring(buf)});
             return;
         }
         case Ctl::Menu:     showMenu(); return;
@@ -972,10 +1011,10 @@ void MainWindow::addInitialFiles(const std::vector<std::wstring>& paths, bool pl
     for (const auto& p : paths) collectMedia(p, exts, files);
     if (files.empty()) return;
     const size_t first = playlist_.size();
-    playlist_.addMany(files);
+    addPathsExpandingPlaylists(playlist_, files);
     if (plWin_) plWin_->refresh();
     savePlaylist();
-    if (play) playIndex(int(first));
+    if (play && playlist_.size() > first) playIndex(int(first));
 }
 
 void MainWindow::doPlay() {

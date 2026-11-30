@@ -126,6 +126,13 @@ void PlaylistWindow::getRect(RECT& rc) const {
 
 void PlaylistWindow::refresh() { invalidate(); }
 
+void PlaylistWindow::resetView() { resetListView(); }
+
+void PlaylistWindow::showCurrent() {
+    if (playlist_.current() >= 0) ensureVisible(playlist_.current());
+    invalidate();
+}
+
 // ---------------------------------------------------------------- layout
 
 int PlaylistWindow::visibleRows() const {
@@ -269,7 +276,11 @@ void PlaylistWindow::addFilesDialog() {
         patterns += L'*' + e;
     }
     if (patterns.empty()) patterns = L"*.*";
-    std::wstring filter = L"Audio files";
+    else {
+        patterns += L';';
+        patterns += playlistFilePatterns();
+    }
+    std::wstring filter = L"Audio files and playlists";
     filter.push_back(L'\0');
     filter += patterns;
     filter.push_back(L'\0');
@@ -301,7 +312,7 @@ void PlaylistWindow::addFilesDialog() {
             p += name.size() + 1;
         }
     }
-    playlist_.addMany(files);
+    addPathsExpandingPlaylists(playlist_, files);
     invalidate();
     notifyChanged();
 }
@@ -397,11 +408,11 @@ void PlaylistWindow::showRowMenu(int row) {
     }
 }
 
-// LOAD LIST: replaces the whole playlist with the entries of a .m3u/.m3u8/.pls file.
+// LOAD LIST: replaces the whole playlist with the entries of a .m3u/.m3u8/.pls/.xspf file.
 void PlaylistWindow::loadListDialog() {
-    std::wstring filter = L"Playlists (*.m3u;*.m3u8;*.pls)";
+    std::wstring filter = L"Playlists (*.m3u;*.m3u8;*.pls;*.xspf)";
     filter.push_back(L'\0');
-    filter += L"*.m3u;*.m3u8;*.pls";
+    filter += playlistFilePatterns();
     filter.push_back(L'\0');
     filter += L"All files";
     filter.push_back(L'\0');
@@ -418,13 +429,16 @@ void PlaylistWindow::loadListDialog() {
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
     if (!GetOpenFileNameW(&ofn)) return;
 
-    std::vector<std::wstring> paths;
-    if (!loadPlaylistFile(buf.data(), paths)) {
+    std::vector<PlaylistEntry> loaded;
+    if (!loadPlaylistEntries(buf.data(), loaded)) {
         MessageBoxW(hwnd_, L"Could not read the playlist file.", L"Load playlist", MB_OK | MB_ICONWARNING);
         return;
     }
     playlist_.clear();
-    playlist_.addMany(paths);
+    for (const auto& entry : loaded) {
+        playlist_.add(entry.path, entry.title);
+        if (entry.durationSec > 0) playlist_.setDuration(playlist_.size() - 1, entry.durationSec);
+    }
     resetListView();
     if (onReplaced_) onReplaced_();
     notifyChanged();
@@ -875,7 +889,7 @@ LRESULT PlaylistWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 collectPath(s, files);
             }
             DragFinish(drop);
-            playlist_.addMany(files);
+            addPathsExpandingPlaylists(playlist_, files);
             invalidate();
             notifyChanged();
             return 0;
