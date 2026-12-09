@@ -2,12 +2,14 @@
 
 #include "playlist/PlaylistIo.h"
 #include "radio/Stations.h"
+#include "ui/LibraryWindow.h"
 #include "ui/SettingsWindow.h"
 #include "ui/SpotifySearchWindow.h"
 #include "net/SomaFm.h"
 
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -81,6 +83,8 @@ const MainWindow::ControlDef* MainWindow::controlTable(size_t& count) {
         {Ctl::Repeat,   Kind::Toggle, kNormal, L"shufrep", kRepeatDst,  kRepeatUp,  kRepeatDown,  kRepeatOnUp,  kRepeatOnDown},
         {Ctl::Eq,       Kind::Toggle, kNormal, L"shufrep", kEqDst,      kEqUp,      kEqDown,      kEqOnUp,      kEqOnDown},
         {Ctl::Playlist, Kind::Toggle, kNormal, L"shufrep", kPlDst,      kPlUp,      kPlDown,      kPlOnUp,      kPlOnDown},
+        // Invisible button over the logo corner (bottom right): opens the music library window.
+        {Ctl::Library,  Kind::Button, kNormal, L"main",    kLibraryDst, none, none, none, none},
         // Sliders (drawn by dedicated functions; sprite columns unused here).
         {Ctl::Position, Kind::Slider, kNormal, L"posbar",  kPosBarDst,  none, none, none, none},
         {Ctl::Volume,   Kind::Slider, kNormal, L"volume",  kVolumeDst,  none, none, none, none},
@@ -667,6 +671,7 @@ void MainWindow::activate(Ctl id) {
         case Ctl::Repeat:   repeat_ = !repeat_; requeueNext(); break;
         case Ctl::Eq:       toggleEq(); return;
         case Ctl::Playlist: togglePlaylist(); return;
+        case Ctl::Library:  openLibrary(); return;
         default: return;    // menu, prev, next, eject, sliders: later steps / handled elsewhere
     }
     render();
@@ -863,6 +868,7 @@ LRESULT MainWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             DestroyWindow(h);
             return 0;
         case WM_DESTROY:
+            LibraryWindow::close();
             if (trayIconActive_) { Shell_NotifyIconW(NIM_DELETE, &trayIcon_); trayIconActive_ = false; }
             saveSettings();
             KillTimer(h, kVisTimerId);
@@ -937,6 +943,7 @@ void MainWindow::applySettings() {
         if (!d.spotifyPlaybackClientId.empty()) spotifyPlaybackAuth_->loadStored();
     }
     updateTrayIcon();
+    initLibrary();
 
     std::vector<std::wstring> saved;
     if (loadPlaylistFile(Settings::playlistPath(), saved)) playlist_.addMany(saved);
@@ -1025,6 +1032,28 @@ void MainWindow::openSettingsWindow() {
     cb.setShowTrayIcon = [this](bool on) { settings_->data.showTrayIcon = on; updateTrayIcon(); };
     cb.getKeepRunningInBackground = [this] { return settings_->data.keepRunningInBackground; };
     cb.setKeepRunningInBackground = [this](bool on) { settings_->data.keepRunningInBackground = on; };
+    cb.getLibraryDirs = [this] { return settings_->data.libraryDirs; };
+    cb.setLibraryDirs = [this](const std::vector<std::wstring>& dirs) { applyLibraryDirs(dirs); };
+    cb.getLibraryMonitor = [this] { return settings_->data.libraryMonitor; };
+    cb.setLibraryMonitor = [this](bool on) {
+        settings_->data.libraryMonitor = on;
+        if (library_) library_->setMonitoring(on);
+        settings_->save();
+    };
+    cb.getLibraryScanOnStartup = [this] { return settings_->data.libraryScanOnStartup; };
+    cb.setLibraryScanOnStartup = [this](bool on) {
+        settings_->data.libraryScanOnStartup = on;
+        settings_->save();
+    };
+    cb.rescanLibrary = [this](bool full) {
+        if (library_) library_->rescan(full);
+    };
+    cb.getLibraryStatus = [this]() -> std::wstring {
+        if (!library_ || !library_->ok()) return L"The music library is not available.";
+        std::wstring text = std::to_wstring(library_->db().songCount()) + L" songs in the library";
+        if (library_->scanning()) text += L" (scanning... " + std::to_wstring(library_->scannedFiles()) + L" files checked)";
+        return text;
+    };
     cb.getStations = [this] { return settings_->data.customStations; };
     cb.setStations = [this](const std::vector<radio::Station>& stations) {
         settings_->data.customStations = stations;
@@ -1142,11 +1171,12 @@ void MainWindow::setVolumeUi(float v) {
 }
 
 void MainWindow::showMenu() {
-    enum : UINT { kSettings = 1, kOpen, kRadio, kClipUrl, kPlaylist, kEq, kTop, kExit };
+    enum : UINT { kSettings = 1, kOpen, kLibrary, kRadio, kClipUrl, kPlaylist, kEq, kTop, kExit };
     HMENU m = CreatePopupMenu();
     if (!m) return;
     AppendMenuW(m, MF_STRING, kSettings, L"Settings...\tAlt+S");
     AppendMenuW(m, MF_STRING, kOpen, L"Play file...");
+    AppendMenuW(m, MF_STRING, kLibrary, L"Music library...\tAlt+L");
     AppendMenuW(m, MF_STRING, kRadio, L"Radio...");
     AppendMenuW(m, MF_STRING, kClipUrl, L"Play stream URL from clipboard");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -1166,6 +1196,7 @@ void MainWindow::showMenu() {
     switch (cmd) {
         case kSettings: openSettingsWindow(); break;
         case kOpen:     activate(Ctl::Eject); break;
+        case kLibrary:  openLibrary(); break;
         case kRadio:    showRadioMenu(); break;
         case kClipUrl: {
             std::wstring url;
@@ -1289,6 +1320,69 @@ void MainWindow::openSpotifySearch() {
     SpotifySearchWindow::show(hwnd_, hinst_, std::move(cb));
 }
 
+// Opens the library database and starts the background scan of the configured folders.
+void MainWindow::initLibrary() {
+    if (!settings_) return;
+    SettingsData& d = settings_->data;
+    if (!library_)
+        library_ = std::make_unique<library::Library>(Settings::configDir() + L"\\library.db",
+                                                      engine_.supportedExtensions());
+    if (!library_->ok()) return;
+    if (!d.libraryConfigured) {  // first run: start with the Windows Music folder
+        PWSTR music = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Music, 0, nullptr, &music)) && music) {
+            d.libraryDirs.push_back(music);
+            CoTaskMemFree(music);
+        }
+        d.libraryConfigured = true;
+        settings_->save();
+    }
+    library_->setMonitoring(d.libraryMonitor);
+    // "Scan on startup" off: only scan now if the library is still empty (first run).
+    const bool scan = d.libraryScanOnStartup || library_->db().songCount() == 0;
+    library_->setDirectories(d.libraryDirs, scan);  // syncs the database; scans in the background
+}
+
+// The folder list changed (library window or Settings): store it and let the library rescan.
+void MainWindow::applyLibraryDirs(const std::vector<std::wstring>& dirs) {
+    if (settings_) {
+        settings_->data.libraryDirs = dirs;
+        settings_->data.libraryConfigured = true;
+        settings_->save();
+    }
+    if (library_) library_->setDirectories(dirs);
+}
+
+void MainWindow::openLibrary() {
+    if (!library_ || !library_->ok()) {
+        const std::wstring why = library_ ? library_->error() : std::wstring();
+        MessageBoxW(hwnd_, (L"The music library could not be opened.\n" + why).c_str(), L"Library",
+                    MB_OK | MB_ICONWARNING);
+        return;
+    }
+    LibraryWindow::Callbacks cb;
+    cb.addToPlaylist = [this](const std::vector<std::wstring>& paths) { addLibrarySongs(paths); };
+    cb.directoriesChanged = [this](const std::vector<std::wstring>& dirs) { applyLibraryDirs(dirs); };
+    LibraryWindow::Colors colors;  // follows the skin's playlist colours (pledit.txt)
+    if (skin_) {
+        colors.background = skin_->playlistStyle().normalBg;
+        colors.text = skin_->playlistStyle().normal;
+    }
+    LibraryWindow::show(hwnd_, hinst_, *library_, std::move(cb), colors);
+}
+
+// Double-click in the library: append to the playlist, and start playing if nothing is playing.
+void MainWindow::addLibrarySongs(const std::vector<std::wstring>& paths) {
+    if (paths.empty()) return;
+    const bool wasStopped = engine_.state() == EngineState::Stopped;
+    const size_t first = playlist_.size();
+    playlist_.addMany(paths);
+    if (plWin_) plWin_->refresh();
+    savePlaylist();
+    if (wasStopped) playIndex(int(first));
+    else requeueNext();
+}
+
 void MainWindow::playSpotifyTrack(const spotify::Track& track) {
     const std::wstring uri = track.uri;
     const std::wstring title = track.artist.empty() ? track.title : track.artist + L" - " + track.title;
@@ -1334,6 +1428,7 @@ bool MainWindow::onKey(WPARAM vk, bool alt) {
             case 'E': togglePlaylist(); return true;
             case 'G': toggleEq(); return true;
             case 'S': openSettingsWindow(); return true;
+            case 'L': openLibrary(); return true;
             default: return false;
         }
     }

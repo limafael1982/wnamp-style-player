@@ -23,6 +23,7 @@ references for sprite layout/behavior — no code was copied from either.
 - Spectrum analyzer and position/volume/balance sliders synced to actual playback
 - Internet radio: built-in stations (Jumbo Radio, Tempo FM), a SomaFM channel browser,
   and any direct stream URL (paste one from the clipboard)
+- Music library: a SQLite database of your music folders with instant search (see below)
 - Skin browser for switching skins without restarting
 - Persistent settings (last skin, volume, EQ, window position) in `%APPDATA%\wnamp`
 
@@ -44,6 +45,36 @@ machine-specific paths). Without a GStreamer SDK it still builds with `-DWNAMP_G
 using a no-op audio engine (skins load and the UI works, but nothing plays).
 
 miniz is fetched automatically via CMake `FetchContent` on first configure (needs network).
+
+## Music library
+
+Click the logo corner at the bottom right of the main window (or press **Alt+L**, or use the main
+menu > *Music library...*) to open the library window, modeled on Strawberry's Collection tab:
+
+- The tree lists Artist > Album > Song with a letter header per initial.
+- Type in the search box to filter as you type. Every word must match the artist, album, title,
+  genre or file name; accents and case are ignored ("beyonce" finds "Beyoncé").
+- **Double-click** (or Enter) a song to add it to the playlist (it starts playing if nothing is playing).
+  Double-clicking an album or artist adds all of its songs that match the current search.
+- The gear button adds or removes music folders and rescans.
+
+Music folders can also be managed in **Settings > Library**: add or remove folders, *Update library
+now* (reads only new or changed files), *Full rescan* (re-reads every file), and two options that work like
+Strawberry's collection settings:
+
+- *Monitor the folders and update the library automatically*: the folders are watched with Windows change
+  notifications; two seconds after the last change they are rescanned incrementally (so copying an album in
+  shows up by itself). The library is also rescanned once a day while the player runs.
+- *Scan the folders when Wnamp starts*.
+
+On the first run the library is built from your Windows *Music* folder. The folder list is stored in
+`settings.ini`; the database is `%APPDATA%\wnamp\library.db` (SQLite, WAL mode). Folders are rescanned in
+the background at start-up (unless turned off); only new or changed files are read again (tags via GStreamer's
+GstDiscoverer, so this needs the GStreamer build; without it file names are used as titles).
+
+SQLite is fetched as the public-domain amalgamation on the first CMake configure. If that download is
+blocked, unzip an amalgamation from <https://www.sqlite.org/download.html> and configure with
+`-DWNAMP_SQLITE_DIR=<folder containing sqlite3.c>`.
 
 ## Spotify (Premium)
 
@@ -70,6 +101,7 @@ refresh token is stored, encrypted with Windows DPAPI in `%APPDATA%\wnamp\spotif
   skin window.
 - `src/ui/` — the layered main window, equalizer, playlist, and skin browser windows.
 - `src/playlist/` — playlist model and `.m3u`/`.m3u8`/`.pls` I/O.
+- `src/library/` — the music library: `LibraryDb` (SQLite schema, search, queries; no Win32), `Library` (background folder scanner).
 - `src/net/` — a small WinHTTP client and the SomaFM channel-list/stream-resolution code.
 - `src/radio/` — built-in stations (`Stations.h`) and the "Radio..." popup menu (`RadioMenu`).
 - `src/spotify/` — Spotify login (OAuth + PKCE through the browser), track/playlist search and playlist reading.

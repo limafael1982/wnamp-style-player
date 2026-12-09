@@ -11,6 +11,7 @@
 
 #include "audio/IEngine.h"
 #include "radio/RadioMenu.h"
+#include "library/Library.h"
 #include "playlist/Playlist.h"
 #include "settings/Settings.h"
 #include "spotify/SpotifyApi.h"
@@ -45,7 +46,7 @@ private:
     enum class Ctl {
         None, Menu, Minimize, Shade, Close,
         Prev, Play, Pause, Stop, Next, Eject,
-        Shuffle, Repeat, Eq, Playlist,
+        Shuffle, Repeat, Eq, Playlist, Library,
         Position, Volume, Balance,
     };
     enum class Kind { Button, Toggle, Slider };
@@ -91,6 +92,10 @@ private:
     void showMenu();
     void showRadioMenu();
     void openSpotifySearch();
+    void initLibrary();
+    void applyLibraryDirs(const std::vector<std::wstring>& dirs);
+    void openLibrary();
+    void addLibrarySongs(const std::vector<std::wstring>& paths);
     void playSpotifyTrack(const spotify::Track& track);
     void playSpotifyTracks(const std::vector<spotify::Track>& tracks);
     // Gets a fresh Spotify access token on a worker thread, hands it to the engine, then calls
@@ -175,4 +180,6 @@ private:
 
     NOTIFYICONDATAW trayIcon_{};
     bool trayIconActive_ = false;
+
+    std::unique_ptr<library::Library> library_;  // SQLite music library + background scanner
 };

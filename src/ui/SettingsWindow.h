@@ -8,7 +8,7 @@
 #include "radio/Station.h"
 
 // Modeless preferences window: a sidebar of categories ("Skin", "Behavior",
-// "Radios") with a matching page on the right. Every control applies its change
+// "Radios", "Spotify", "Library") with a matching page on the right. Every control applies its change
 // immediately through the supplied callbacks — there is no OK/Cancel/Apply split,
 // the same immediate-effect style as the rest of the app's secondary windows
 // (EqWindow, PlaylistWindow).
@@ -57,6 +57,16 @@ public:
         StringGetter getSpotifyStatus;       // "Connected as ..." / "Not connected"
         SpotifyConnector connectSpotify;
         std::function<void()> disconnectSpotify;
+
+        // Library page: the music folders searched for songs, and how the library is kept up to date.
+        std::function<std::vector<std::wstring>()> getLibraryDirs;
+        std::function<void(const std::vector<std::wstring>&)> setLibraryDirs;  // stores + rescans
+        BoolGetter getLibraryMonitor;          // watch the folders and update on changes
+        BoolSetter setLibraryMonitor;
+        BoolGetter getLibraryScanOnStartup;    // rescan the folders when the player starts
+        BoolSetter setLibraryScanOnStartup;
+        std::function<void(bool full)> rescanLibrary;  // false: update (new/changed files), true: re-read everything
+        StringGetter getLibraryStatus;         // "1234 songs (scanning...)"
     };
 
     // Opens the window (or brings an already-open one to front and refreshes its

@@ -243,6 +243,8 @@ bool Settings::load() {
     SettingsData loaded = data;
     bool gotX = false, gotY = false;
     bool sawRadioCount = false;
+    bool sawLibraryCount = false;
+    std::vector<std::wstring> libraryFields;  // librarydir<N> by index
     std::vector<std::pair<std::wstring, std::wstring>> stationFields;  // (title, url) by index
     size_t pos = 0;
     while (pos <= text.size()) {
@@ -285,6 +287,20 @@ bool Settings::load() {
         else if (key == "spotifyclientid") loaded.spotifyClientId = toWide(val);
         else if (key == "spotifyplaybackclientid") loaded.spotifyPlaybackClientId = toWide(val);
         else if (key == "spotifyplaybackclientsecret") loaded.spotifyPlaybackClientSecret = toWide(val);
+        else if (key == "librarymonitor") { if (parseBool(val, boolVal)) loaded.libraryMonitor = boolVal; }
+        else if (key == "libraryscanonstartup") { if (parseBool(val, boolVal)) loaded.libraryScanOnStartup = boolVal; }
+        else if (key == "librarycount") {
+            sawLibraryCount = true;
+            if (parseInt(val, intVal)) libraryFields.resize(static_cast<size_t>(std::clamp(intVal, 0, 1000)));
+        }
+        else if (key.rfind("librarydir", 0) == 0 && key.size() > 10 &&
+                 key.find_first_not_of("0123456789", 10) == std::string::npos) {
+            const size_t index = static_cast<size_t>(std::atoi(key.c_str() + 10));
+            if (index < 1000) {
+                if (index >= libraryFields.size()) libraryFields.resize(index + 1);
+                libraryFields[index] = toWide(val);
+            }
+        }
         else if (key == "radiocount") {
             sawRadioCount = true;
             if (parseInt(val, intVal)) stationFields.resize(static_cast<size_t>(std::max(0, intVal)));
@@ -313,6 +329,12 @@ bool Settings::load() {
         loaded.customStations.clear();
         for (const auto& [title, url] : stationFields)
             if (!title.empty() && !url.empty()) loaded.customStations.push_back(radio::Station{title, url});
+    }
+    if (sawLibraryCount) {
+        loaded.libraryConfigured = true;
+        loaded.libraryDirs.clear();
+        for (const std::wstring& dir : libraryFields)
+            if (!dir.empty()) loaded.libraryDirs.push_back(dir);
     }
     data = std::move(loaded);
     return true;
@@ -358,6 +380,13 @@ bool Settings::save() const {
     put("spotifyclientid", toUtf8(current.spotifyClientId));
     put("spotifyplaybackclientid", toUtf8(current.spotifyPlaybackClientId));
     put("spotifyplaybackclientsecret", toUtf8(current.spotifyPlaybackClientSecret));
+    putBool("librarymonitor", current.libraryMonitor);
+    putBool("libraryscanonstartup", current.libraryScanOnStartup);
+    if (current.libraryConfigured) {
+        put("librarycount", std::to_string(current.libraryDirs.size()));
+        for (size_t i = 0; i < current.libraryDirs.size(); ++i)
+            put(("librarydir" + std::to_string(i)).c_str(), toUtf8(current.libraryDirs[i]));
+    }
     put("radiocount", std::to_string(current.customStations.size()));
     for (size_t i = 0; i < current.customStations.size(); ++i) {
         const std::string base = "radio" + std::to_string(i);

@@ -23,6 +23,24 @@ FetchContent_Declare(miniz
   GIT_TAG        3.0.2)
 FetchContent_MakeAvailable(miniz)
 
+# --- SQLite (public-domain amalgamation) for the music library ---------------
+# Downloaded on first configure, like miniz. If the download is blocked, unzip an amalgamation from
+# https://www.sqlite.org/download.html anywhere and pass -DWNAMP_SQLITE_DIR=<folder containing sqlite3.c>.
+set(WNAMP_SQLITE_DIR "" CACHE PATH "Folder containing sqlite3.c and sqlite3.h (skips the download)")
+if(NOT WNAMP_SQLITE_DIR)
+  FetchContent_Declare(sqlite_amalgamation
+    URL https://www.sqlite.org/2024/sqlite-amalgamation-3450000.zip
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_MakeAvailable(sqlite_amalgamation)
+  set(WNAMP_SQLITE_DIR "${sqlite_amalgamation_SOURCE_DIR}")
+endif()
+add_library(sqlite3 STATIC "${WNAMP_SQLITE_DIR}/sqlite3.c")
+target_include_directories(sqlite3 PUBLIC "${WNAMP_SQLITE_DIR}")
+target_compile_definitions(sqlite3 PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION=1 SQLITE_DQS=0)
+if(MSVC)
+  target_compile_options(sqlite3 PRIVATE /w)  # third-party code: no warnings of ours
+endif()
+
 # --- audio library: the ONLY target that sees GStreamer headers ------------
 option(WNAMP_GSTREAMER "Build the GStreamer audio engine" ON)
 add_library(wnamp_audio STATIC
@@ -30,7 +48,9 @@ add_library(wnamp_audio STATIC
   src/audio/Engine.h
   src/audio/EngineFactories.h
   src/audio/Engine.cpp
-  src/audio/NullEngine.cpp)
+  src/audio/NullEngine.cpp
+  src/audio/ITagReader.h
+  src/audio/TagReader.cpp)
 target_include_directories(wnamp_audio PUBLIC src)
 target_compile_definitions(wnamp_audio PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 if(MSVC)
@@ -90,13 +110,20 @@ add_executable(wnamp WIN32
   src/spotify/SpotifyApi.cpp
   src/ui/SpotifySearchWindow.h
   src/ui/SpotifySearchWindow.cpp
+  src/library/Utf.h
+  src/library/LibraryDb.h
+  src/library/LibraryDb.cpp
+  src/library/Library.h
+  src/library/Library.cpp
+  src/ui/LibraryWindow.h
+  src/ui/LibraryWindow.cpp
   resources/app.manifest
   resources/app.rc)
 
 target_include_directories(wnamp PRIVATE src)
 target_compile_definitions(wnamp PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(wnamp PRIVATE wnamp_audio miniz user32 gdi32 ole32 windowscodecs comdlg32 shell32 uuid winhttp
-                      ws2_32 bcrypt crypt32 comctl32)
+target_link_libraries(wnamp PRIVATE wnamp_audio miniz sqlite3 user32 gdi32 ole32 windowscodecs comdlg32 shell32 uuid winhttp
+                      ws2_32 bcrypt crypt32 comctl32 uxtheme)
 if(MSVC)
   target_compile_options(wnamp PRIVATE /W4 /utf-8 /permissive-)
 endif()
