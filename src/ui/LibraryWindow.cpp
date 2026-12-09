@@ -25,6 +25,8 @@ constexpr int kIdStatus = 5;
 constexpr UINT_PTR kSearchTimer = 1;
 constexpr UINT kSearchDelayMs = 250;
 constexpr int kExpandAllLimit = 300;  // a search with at most this many hits opens every artist/album
+constexpr UINT WM_APP_TOGGLE = WM_APP + 1;  // posted by a single click: lParam = HTREEITEM to expand/collapse
+constexpr ULONGLONG kDblClickGuardMs = 150;
 
 struct Node {
     enum class Type { Header, Artist, Album, Song } type = Type::Header;
@@ -37,6 +39,8 @@ struct State {
     HWND hwnd = nullptr, clearBtn = nullptr, search = nullptr, menuBtn = nullptr, tree = nullptr, status = nullptr;
     HFONT font = nullptr, symbolFont = nullptr;
     HBRUSH bgBrush = nullptr;
+    HIMAGELIST blankIcons = nullptr;  // one transparent icon: reserves room left of each name for the +/- box
+    int iconW = 0;
     UINT dpi = 96;
 
     library::Library* lib = nullptr;
@@ -50,6 +54,7 @@ struct State {
     bool scanning = false;
     int scanned = 0;
     std::wstring flash;       // one-off status message ("Added 12 songs ...")
+    ULONGLONG lastDblClk = 0; // tick of the last double-click (a click right after it must not toggle)
 };
 
 std::unique_ptr<State> g_state;
@@ -82,7 +87,10 @@ HTREEITEM insertNode(State& st, HTREEITEM parent, const std::wstring& label, Nod
     TVINSERTSTRUCTW is{};
     is.hParent = parent;
     is.hInsertAfter = TVI_LAST;
-    is.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN | TVIF_STATE;
+    // Every item gets the same blank icon so all names line up; the +/- box of artists/albums is drawn on it.
+    is.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN | TVIF_STATE | TVIF_IMAGE | TVIF_SELECTEDIMAGE;
+    is.item.iImage = 0;
+    is.item.iSelectedImage = 0;
     is.item.pszText = const_cast<wchar_t*>(label.c_str());
     is.item.lParam = static_cast<LPARAM>(st.nodes.size() - 1);
     is.item.cChildren = hasChildren ? 1 : 0;
@@ -99,6 +107,41 @@ bool nodeOf(State& st, HTREEITEM item, size_t& index) {
     if (!TreeView_GetItem(st.tree, &tv)) return false;
     index = static_cast<size_t>(tv.lParam);
     return index < st.nodes.size();
+}
+
+// Classic Winamp/Explorer-style [+] / [-] box, drawn over the blank icon to the left of an artist/album name,
+// in the skin's text colour so it is visible on any skin.
+void drawExpandBox(State& st, const NMTVCUSTOMDRAW* cd) {
+    const size_t idx = static_cast<size_t>(cd->nmcd.lItemlParam);
+    if (idx >= st.nodes.size()) return;
+    const Node& n = st.nodes[idx];
+    if (n.type != Node::Type::Artist && n.type != Node::Type::Album) return;
+    HTREEITEM item = reinterpret_cast<HTREEITEM>(cd->nmcd.dwItemSpec);
+    if (n.loaded && !TreeView_GetChild(st.tree, item)) return;  // nothing inside: no box
+    const bool expanded = (TreeView_GetItemState(st.tree, item, TVIS_EXPANDED) & TVIS_EXPANDED) != 0;
+
+    RECT tr;
+    if (!TreeView_GetItemRect(st.tree, item, &tr, TRUE)) return;  // text part of the row
+    const int bs = scaled(st, 9) | 1;                             // odd size: the +/- lines sit in the middle
+    const int left = tr.left - st.iconW / 2 - bs / 2 - scaled(st, 2);
+    const int top = (tr.top + tr.bottom - bs) / 2;
+    HDC dc = cd->nmcd.hdc;
+    HPEN pen = CreatePen(PS_SOLID, 1, st.colors.text);
+    HBRUSH fill = CreateSolidBrush(st.colors.background);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    HGDIOBJ oldBrush = SelectObject(dc, fill);
+    Rectangle(dc, left, top, left + bs, top + bs);
+    const int mid = bs / 2, inset = scaled(st, 2);
+    MoveToEx(dc, left + inset, top + mid, nullptr);
+    LineTo(dc, left + bs - inset, top + mid);  // the "-"
+    if (!expanded) {                           // plus the vertical stroke for "+"
+        MoveToEx(dc, left + mid, top + inset, nullptr);
+        LineTo(dc, left + mid, top + bs - inset);
+    }
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(fill);
+    DeleteObject(pen);
 }
 
 // Creates the children of an artist (albums) or album (songs) the first time it is expanded.
@@ -159,9 +202,9 @@ void updateStatus(State& st) {
         text = L"Scanning... " + std::to_wstring(st.scanned) + L" files checked, " + std::to_wstring(st.shownSongs) +
                L" songs";
     } else if (!st.filter.empty()) {
-        text = std::to_wstring(st.shownSongs) + L" songs found. Double-click to add to the playlist.";
+        text = std::to_wstring(st.shownSongs) + L" songs found. Click to expand, double-click to add/play.";
     } else {
-        text = std::to_wstring(st.shownSongs) + L" songs. Double-click to add to the playlist.";
+        text = std::to_wstring(st.shownSongs) + L" songs. Click to expand, double-click to add/play.";
     }
     SetWindowTextW(st.status, text.c_str());
 }
@@ -306,6 +349,19 @@ void applyFonts(State& st) {
                                 DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Symbol");
     for (HWND h : {st.search, st.tree, st.status}) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(st.font), TRUE);
     TreeView_SetItemHeight(st.tree, scaled(st, 20));
+
+    // Blank (fully transparent) icon that reserves the room for the +/- box.
+    st.iconW = scaled(st, 14);
+    const int iconH = scaled(st, 16);
+    HIMAGELIST icons = ImageList_Create(st.iconW, iconH, ILC_COLOR32, 1, 0);
+    if (icons) {
+        HBITMAP blank = CreateBitmap(st.iconW, iconH, 1, 32, nullptr);  // zero-filled: alpha 0
+        ImageList_Add(icons, blank, nullptr);
+        DeleteObject(blank);
+        TreeView_SetImageList(st.tree, icons, TVSIL_NORMAL);
+        if (st.blankIcons) ImageList_Destroy(st.blankIcons);
+        st.blankIcons = icons;
+    }
 }
 
 COLORREF mix(COLORREF a, COLORREF b, int percentB) {
@@ -339,14 +395,40 @@ LRESULT onNotify(State& st, NMHDR* nm) {
             }
             return FALSE;  // allow
         }
+        case NM_CUSTOMDRAW: {
+            auto* cd = reinterpret_cast<NMTVCUSTOMDRAW*>(nm);
+            switch (cd->nmcd.dwDrawStage) {
+                case CDDS_PREPAINT: return CDRF_NOTIFYITEMDRAW;
+                case CDDS_ITEMPREPAINT: return CDRF_NOTIFYPOSTPAINT;
+                case CDDS_ITEMPOSTPAINT: drawExpandBox(st, cd); return CDRF_DODEFAULT;
+                default: return CDRF_DODEFAULT;
+            }
+        }
+        case NM_CLICK: {
+            // Single click on an artist/album toggles it (the tree has no buttons of its own). Done through
+            // a posted message so the tree finishes its own click handling (selection) first.
+            if (GetTickCount64() - st.lastDblClk < kDblClickGuardMs) return 0;
+            const DWORD pos = GetMessagePos();
+            POINT pt{GET_X_LPARAM(pos), GET_Y_LPARAM(pos)};
+            ScreenToClient(st.tree, &pt);
+            TVHITTESTINFO ht{};
+            ht.pt = pt;
+            HTREEITEM item = TreeView_HitTest(st.tree, &ht);
+            size_t idx = 0;
+            if (item && (ht.flags & (TVHT_ONITEM | TVHT_ONITEMRIGHT)) && nodeOf(st, item, idx) &&
+                (st.nodes[idx].type == Node::Type::Artist || st.nodes[idx].type == Node::Type::Album))
+                PostMessageW(st.hwnd, WM_APP_TOGGLE, 0, reinterpret_cast<LPARAM>(item));
+            return 0;
+        }
         case NM_DBLCLK: {
+            st.lastDblClk = GetTickCount64();
             const DWORD pos = GetMessagePos();
             POINT pt{GET_X_LPARAM(pos), GET_Y_LPARAM(pos)};
             ScreenToClient(st.tree, &pt);
             TVHITTESTINFO ht{};
             ht.pt = pt;
             if (HTREEITEM item = TreeView_HitTest(st.tree, &ht)) {
-                if (ht.flags & TVHT_ONITEM) {
+                if (ht.flags & (TVHT_ONITEM | TVHT_ONITEMRIGHT)) {
                     addItem(st, item);
                     return TRUE;  // no expand/collapse on double-click
                 }
@@ -418,6 +500,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             break;
         case WM_NOTIFY: return onNotify(*st, reinterpret_cast<NMHDR*>(l));
+        case WM_APP_TOGGLE: {
+            HTREEITEM item = reinterpret_cast<HTREEITEM>(l);
+            size_t idx = 0;
+            if (nodeOf(*st, item, idx)) TreeView_Expand(st->tree, item, TVE_TOGGLE);  // item may be gone after a rebuild
+            return 0;
+        }
         case library::WM_LIBRARY_CHANGED: {
             st->scanning = w != 0;
             st->scanned = int(l);
@@ -475,6 +563,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (st->font) DeleteObject(st->font);
             if (st->symbolFont) DeleteObject(st->symbolFont);
             if (st->bgBrush) DeleteObject(st->bgBrush);
+            if (st->blankIcons) ImageList_Destroy(st->blankIcons);  // the tree is destroyed with this window
             g_state.reset();
             return 0;
     }
@@ -546,8 +635,8 @@ void LibraryWindow::show(HWND owner, HINSTANCE hinst, library::Library& library,
     st.search = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 0, 0, 10,
                                 10, st.hwnd, reinterpret_cast<HMENU>(INT_PTR(kIdSearch)), hinst, nullptr);
     st.tree = CreateWindowExW(0, WC_TREEVIEWW, L"",
-                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_HASBUTTONS | TVS_SHOWSELALWAYS |
-                                  TVS_FULLROWSELECT | TVS_NOHSCROLL,
+                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_SHOWSELALWAYS | TVS_FULLROWSELECT |
+                                  TVS_NOHSCROLL,
                               0, 0, 10, 10, st.hwnd, reinterpret_cast<HMENU>(INT_PTR(kIdTree)), hinst, nullptr);
     st.status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0, 0, 10, 10,
                                 st.hwnd, reinterpret_cast<HMENU>(INT_PTR(kIdStatus)), hinst, nullptr);
