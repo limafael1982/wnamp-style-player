@@ -23,6 +23,7 @@ namespace {
 constexpr wchar_t kClassName[] = L"WnampStyleMainWindow";
 constexpr UINT kMsgNet = WM_APP + 2;  // lParam: heap std::function<void()>* run on the UI thread
 constexpr UINT kMsgTrayIcon = WM_APP + 3;  // lParam low word: the mouse message over the tray icon
+constexpr UINT kMsgTags = WM_APP + 5;     // TagLoader has results waiting
 constexpr UINT_PTR kTimerId = 1;
 
 constexpr UINT_PTR kRenderTimerId = 2;   // render coalescing cooldown
@@ -155,6 +156,8 @@ bool MainWindow::create(HINSTANCE hinst) {
     resizeWindowAndSurface();
     DragAcceptFiles(hwnd_, TRUE);
     hinst_ = hinst;
+    tagLoader_ = std::make_unique<TagLoader>([h = hwnd_] { PostMessageW(h, kMsgTags, 0, 0); });
+    playlist_.setTagRequest([this](const std::wstring& path) { tagLoader_->request(path); });
     eqWin_ = std::make_unique<EqWindow>(engine_);
     if (eqWin_->create(hinst, hwnd_)) {
         eqWin_->setScale(scale_);
@@ -832,6 +835,13 @@ LRESULT MainWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case kMsgNet: {
             std::unique_ptr<std::function<void()>> fn(reinterpret_cast<std::function<void()>*>(l));
             if (*fn) (*fn)();
+            return 0;
+        }
+        case kMsgTags: {
+            bool changed = false;
+            for (const TagLoader::Result& r : tagLoader_->take())
+                changed |= playlist_.applyTags(r.path, r.tags.artist, r.tags.title, r.tags.durationSec);
+            if (changed && plWin_) plWin_->refresh();
             return 0;
         }
         case WM_APP_ENGINE:

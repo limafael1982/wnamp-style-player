@@ -90,6 +90,8 @@ add_executable(wnamp WIN32
   src/playlist/Playlist.cpp
   src/playlist/PlaylistIo.h
   src/playlist/PlaylistIo.cpp
+  src/playlist/TagLoader.h
+  src/playlist/TagLoader.cpp
   src/settings/Settings.h
   src/settings/Settings.cpp
   src/ui/SettingsWindow.h

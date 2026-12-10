@@ -17,7 +17,29 @@ void Playlist::add(const std::wstring& path, const std::wstring& title) {
     entry.path = path;
     entry.title = title.empty() ? std::filesystem::path(path).stem().wstring() : title;
     if (entry.title.empty()) entry.title = path;
+    // Streams and Spotify URIs have no file to read; callers pass their titles.
+    entry.needsTags = title.empty() && path.find(L"://") == std::wstring::npos && path.rfind(L"spotify:", 0) != 0;
+    const bool request = entry.needsTags && tagRequest_;
     entries_.push_back(std::move(entry));
+    if (request) tagRequest_(path);
+}
+
+bool Playlist::applyTags(const std::wstring& path, const std::wstring& artist, const std::wstring& title,
+                         double durationSec) {
+    bool changed = false;
+    for (auto& entry : entries_) {
+        if (!entry.needsTags || entry.path != path) continue;
+        entry.needsTags = false;
+        if (!title.empty()) {
+            entry.title = artist.empty() ? title : artist + L" - " + title;
+            changed = true;
+        }
+        if (durationSec > 0 && entry.durationSec < 0) {
+            entry.durationSec = durationSec;
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 void Playlist::addMany(const std::vector<std::wstring>& paths) {

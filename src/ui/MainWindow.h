@@ -13,6 +13,7 @@
 #include "radio/RadioMenu.h"
 #include "library/Library.h"
 #include "playlist/Playlist.h"
+#include "playlist/TagLoader.h"
 #include "settings/Settings.h"
 #include "spotify/SpotifyApi.h"
 #include "spotify/SpotifyAuth.h"
@@ -152,6 +153,7 @@ private:
     float visBars_[19] = {}, visPeaks_[19] = {}, visPeakVel_[19] = {};
     bool visWasActive_ = false;
     Playlist playlist_;
+    std::unique_ptr<TagLoader> tagLoader_;  // reads "artist - title" for playlist rows
     std::unique_ptr<EqWindow> eqWin_;
     std::unique_ptr<PlaylistWindow> plWin_;
     int queuedIndex_ = -1;   // track handed to the engine for gapless playback

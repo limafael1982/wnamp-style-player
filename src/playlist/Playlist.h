@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <random>
 #include <set>
 #include <string>
@@ -7,6 +8,7 @@
 struct PlaylistEntry {
     std::wstring path, title;
     double durationSec = -1;  // -1 = unknown
+    bool needsTags = false;   // title is still the file name; the file's tags have not been read yet
 };
 
 // Plain playlist model (UI thread only).
@@ -14,6 +16,11 @@ class Playlist {
 public:
     void add(const std::wstring& path, const std::wstring& title = std::wstring());  // title defaults to the file name without extension
     void addMany(const std::vector<std::wstring>& paths);
+    // Called by add() for every local file added without a title, so its tags can be read.
+    void setTagRequest(std::function<void(const std::wstring& path)> request) { tagRequest_ = std::move(request); }
+    // Result of such a request: shows "artist - title" (or just the title) on every matching entry.
+    // Without a title tag the file name stays. Returns true if anything visible changed.
+    bool applyTags(const std::wstring& path, const std::wstring& artist, const std::wstring& title, double durationSec);
     void clear();
     void removeAt(size_t index);  // keeps current() pointing at the same track
 
@@ -48,6 +55,7 @@ private:
     void reorder(const std::vector<size_t>& perm);  // new[i] = old[perm[i]]
 
     std::vector<PlaylistEntry> entries_;
+    std::function<void(const std::wstring&)> tagRequest_;
     int current_ = -1;
     std::mt19937 rng_{std::random_device{}()};
 };
