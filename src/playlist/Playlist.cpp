@@ -25,11 +25,16 @@ void Playlist::add(const std::wstring& path, const std::wstring& title) {
 }
 
 bool Playlist::applyTags(const std::wstring& path, const std::wstring& artist, const std::wstring& title,
-                         double durationSec) {
+                         double durationSec, const std::wstring& album, int trackNum) {
     bool changed = false;
     for (auto& entry : entries_) {
         if (!entry.needsTags || entry.path != path) continue;
         entry.needsTags = false;
+        // Untagged files keep whatever a playlist file said about them.
+        if (!artist.empty()) entry.artist = artist;
+        if (!album.empty()) entry.album = album;
+        if (!title.empty()) entry.tagTitle = title;
+        if (trackNum > 0) entry.trackNum = trackNum;
         if (!title.empty()) {
             entry.title = artist.empty() ? title : artist + L" - " + title;
             changed = true;
@@ -44,6 +49,27 @@ bool Playlist::applyTags(const std::wstring& path, const std::wstring& artist, c
 
 void Playlist::addMany(const std::vector<std::wstring>& paths) {
     for (const auto& path : paths) add(path);
+}
+
+void Playlist::addEntries(const std::vector<PlaylistEntry>& entries) {
+    for (const PlaylistEntry& loaded : entries) {
+        add(loaded.path, loaded.title);  // an empty title makes local files request their tags
+        PlaylistEntry& added = entries_.back();
+        added.artist = loaded.artist;
+        added.album = loaded.album;
+        added.tagTitle = loaded.tagTitle;
+        added.trackNum = loaded.trackNum;
+        added.imageUrl = loaded.imageUrl;
+        if (loaded.durationSec >= 0) added.durationSec = loaded.durationSec;
+    }
+}
+
+void Playlist::setPath(size_t index, const std::wstring& path) {
+    if (index < entries_.size()) entries_[index].path = path;
+}
+
+void Playlist::setDisplayTitle(size_t index, const std::wstring& title) {
+    if (index < entries_.size() && !title.empty()) entries_[index].title = title;
 }
 
 void Playlist::clear() {
@@ -94,6 +120,16 @@ int Playlist::prev(bool shuffle) {
 
 void Playlist::setDuration(size_t index, double seconds) {
     if (index < entries_.size()) entries_[index].durationSec = seconds;
+}
+
+void Playlist::setMeta(size_t index, const std::wstring& artist, const std::wstring& album,
+                       const std::wstring& title, int trackNum, const std::wstring& imageUrl) {
+    if (index >= entries_.size()) return;
+    entries_[index].artist = artist;
+    entries_[index].album = album;
+    entries_[index].tagTitle = title;
+    entries_[index].trackNum = trackNum > 0 ? trackNum : 0;
+    entries_[index].imageUrl = imageUrl;
 }
 
 // Rebuilds the list in the given order and re-points current_ at the same track.

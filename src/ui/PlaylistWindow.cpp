@@ -126,6 +126,8 @@ void PlaylistWindow::getRect(RECT& rc) const {
 
 void PlaylistWindow::refresh() { invalidate(); }
 
+void PlaylistWindow::listReplaced() { resetListView(); }
+
 // ---------------------------------------------------------------- layout
 
 int PlaylistWindow::visibleRows() const {
@@ -269,9 +271,9 @@ void PlaylistWindow::addFilesDialog() {
         patterns += L'*' + e;
     }
     if (patterns.empty()) patterns = L"*.*";
-    std::wstring filter = L"Audio files";
+    std::wstring filter = L"Audio and playlist files";
     filter.push_back(L'\0');
-    filter += patterns;
+    filter += patterns + L';' + kPlaylistFilterPatterns;
     filter.push_back(L'\0');
     filter += L"All files";
     filter.push_back(L'\0');
@@ -301,7 +303,19 @@ void PlaylistWindow::addFilesDialog() {
             p += name.size() + 1;
         }
     }
-    playlist_.addMany(files);
+    // Playlist files are expanded into their entries, which are appended like any other added file.
+    std::vector<PlaylistEntry> entries;
+    for (const std::wstring& file : files) {
+        if (!isPlaylistFile(file)) {
+            PlaylistEntry plain;
+            plain.path = file;
+            entries.push_back(std::move(plain));
+            continue;
+        }
+        if (!loadPlaylistEntries(file, entries))
+            MessageBoxW(hwnd_, L"Could not read the playlist file.", L"Add files", MB_OK | MB_ICONWARNING);
+    }
+    playlist_.addEntries(entries);
     invalidate();
     notifyChanged();
 }
@@ -397,11 +411,11 @@ void PlaylistWindow::showRowMenu(int row) {
     }
 }
 
-// LOAD LIST: replaces the whole playlist with the entries of a .m3u/.m3u8/.pls file.
+// LOAD LIST: replaces the whole playlist with the entries of a .m3u/.m3u8/.pls/.xspf file.
 void PlaylistWindow::loadListDialog() {
-    std::wstring filter = L"Playlists (*.m3u;*.m3u8;*.pls)";
+    std::wstring filter = L"Playlists (*.m3u;*.m3u8;*.pls;*.xspf)";
     filter.push_back(L'\0');
-    filter += L"*.m3u;*.m3u8;*.pls";
+    filter += L"*.m3u;*.m3u8;*.pls;*.xspf";
     filter.push_back(L'\0');
     filter += L"All files";
     filter.push_back(L'\0');
@@ -418,13 +432,13 @@ void PlaylistWindow::loadListDialog() {
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
     if (!GetOpenFileNameW(&ofn)) return;
 
-    std::vector<std::wstring> paths;
-    if (!loadPlaylistFile(buf.data(), paths)) {
+    std::vector<PlaylistEntry> entries;
+    if (!loadPlaylistEntries(buf.data(), entries)) {
         MessageBoxW(hwnd_, L"Could not read the playlist file.", L"Load playlist", MB_OK | MB_ICONWARNING);
         return;
     }
     playlist_.clear();
-    playlist_.addMany(paths);
+    playlist_.addEntries(entries);
     resetListView();
     if (onReplaced_) onReplaced_();
     notifyChanged();
@@ -438,6 +452,10 @@ void PlaylistWindow::saveListDialog() {
     filter += L"PLS playlist (*.pls)";
     filter.push_back(L'\0');
     filter += L"*.pls";
+    filter.push_back(L'\0');
+    filter += L"XSPF playlist (*.xspf)";
+    filter.push_back(L'\0');
+    filter += L"*.xspf";
     filter.push_back(L'\0');
 
     std::vector<wchar_t> buf(MAX_PATH * 4, L'\0');
@@ -454,7 +472,7 @@ void PlaylistWindow::saveListDialog() {
 
     std::wstring path = buf.data();
     if (std::filesystem::path(path).extension().empty())
-        path += (ofn.nFilterIndex == 2) ? L".pls" : L".m3u8";
+        path += (ofn.nFilterIndex == 3) ? L".xspf" : (ofn.nFilterIndex == 2) ? L".pls" : L".m3u8";
     if (!savePlaylistFile(path, playlist_))
         MessageBoxW(hwnd_, L"Could not write the playlist file.", L"Save playlist", MB_OK | MB_ICONWARNING);
 }

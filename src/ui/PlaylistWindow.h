@@ -30,6 +30,7 @@ public:
     void getRect(RECT& rc) const;
     HWND hwnd() const { return hwnd_; }
     void refresh();  // playlist changed externally (current track, durations, ...)
+    void listReplaced();  // the whole playlist was replaced from outside: reset selection and scroll
 
     void setOnClosed(std::function<void()> cb) { onClosed_ = std::move(cb); }
     void setOnPlayIndex(std::function<void(int)> cb) { onPlayIndex_ = std::move(cb); }

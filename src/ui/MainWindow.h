@@ -8,6 +8,8 @@
 #include <vector>
 
 #include <functional>
+#include <map>
+#include <set>
 
 #include "audio/IEngine.h"
 #include "radio/RadioMenu.h"
@@ -87,6 +89,12 @@ private:
     double position();   // cached engine queries (refreshed at most every ~100 ms)
     double duration();
     void playIndex(int index);
+    void startIndex(int index);  // opens and plays playlist_[index] right away
+    // Spotify ids that come from other apps can be unplayable in the account's country; the API gives the
+    // playable (relinked) id, as it does for search results. Calls `done` (UI thread) when that is settled.
+    void resolveSpotifyEntry(const std::wstring& uri, std::function<void()> done);
+    // Playlists saved before names were kept have bare spotify: ids; this looks their names up, one at a time.
+    void fillSpotifyNames();
     void doPlay();
     void togglePlaylist();
     void toggleEq();
@@ -115,9 +123,13 @@ private:
     void drawVis();
     void fillRect(int x, int y, int w, int h, uint32_t argb);
     void requeueNext();
+    std::set<std::wstring> spotifyResolved_;                                    // ids already checked (or from search)
+    std::map<std::wstring, std::vector<std::function<void()>>> spotifyWaiters_;  // lookups in flight
+    unsigned playSerial_ = 0;  // bumps per playIndex so a late Spotify lookup cannot start an old request
     void layoutDocked();
     void onEngineEvent(EngineEvent e);
     void addToPlaylistAndPlay(const std::vector<std::wstring>& paths);
+    void openPlaylistFile(const std::wstring& path);  // replaces the playlist with the file's entries and plays the first
     void updateMarqueeTimer();
     void blit(const Image& img, const Rect& src, int dx, int dy);
     void drawControls();
