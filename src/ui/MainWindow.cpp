@@ -6,6 +6,8 @@
 #include "ui/SettingsWindow.h"
 #include "ui/MainMenu.h"
 #include "ui/SpotifySearchWindow.h"
+#include "ui/DriveBrowserWindow.h"
+#include "gdrive/BuiltinClient.h"
 #include "net/SomaFm.h"
 
 #include <commdlg.h>
@@ -189,6 +191,8 @@ bool MainWindow::create(HINSTANCE hinst) {
     spotifyAuth_ = std::make_shared<spotify::Auth>(Settings::configDir() + L"\\spotify.dat");
     // Playback may use a different Client ID than search: a separate login, a separate store.
     spotifyPlaybackAuth_ = std::make_shared<spotify::Auth>(Settings::configDir() + L"\\spotify_playback.dat");
+    // Also deletes Google Drive downloads left behind by an earlier run that crashed or was killed.
+    drive_ = std::make_shared<gdrive::GoogleDrive>(Settings::configDir(), gdrive::GoogleDrive::defaultCacheRoot());
     engine_.setNotifyWindow(hwnd_);
     engine_.setVolume(volume_);
     engine_.setBalance(balance_);
@@ -407,8 +411,28 @@ void MainWindow::layoutDocked() {
 // Hands the engine the track that follows the current one so it can switch gaplessly.
 void MainWindow::requeueNext() {
     queuedIndex_ = playlist_.current() >= 0 ? playlist_.next(shuffle_, repeat_) : -1;
-    if (queuedIndex_ < 0) { engine_.queueNext(std::wstring()); return; }
+    if (queuedIndex_ < 0) {
+        setDriveFiles(driveFilePlaying_, std::wstring());
+        engine_.queueNext(std::wstring());
+        return;
+    }
     const std::wstring next = playlist_.at(size_t(queuedIndex_)).path;
+    if (gdrive::GoogleDrive::isDriveUri(next)) {
+        // Gapless needs a local copy. Until the download is done nothing is queued; the end of the current
+        // track then falls back to playIndex(queuedIndex_), which waits for the same download.
+        const std::wstring fileId = gdrive::GoogleDrive::fileIdFromUri(next);
+        std::wstring local;
+        if (drive_ && drive_->cachedPath(fileId, local)) {
+            setDriveFiles(driveFilePlaying_, local);
+            engine_.queueNext(local);
+            return;
+        }
+        setDriveFiles(driveFilePlaying_, std::wstring());
+        engine_.queueNext(std::wstring());
+        prefetchDrive(fileId);
+        return;
+    }
+    setDriveFiles(driveFilePlaying_, std::wstring());
     if (next.rfind(L"spotify:", 0) == 0 && !spotifyResolved_.count(next)) {
         // Gapless needs the playable id. Until it is known nothing is queued; the end of the current track
         // then falls back to playIndex(queuedIndex_), which resolves it too.
@@ -481,6 +505,43 @@ void MainWindow::playIndex(int index) {
     if (index < 0 || size_t(index) >= playlist_.size()) return;
     const unsigned serial = ++playSerial_;
     const std::wstring path = playlist_.at(size_t(index)).path;
+    if (gdrive::GoogleDrive::isDriveUri(path)) {
+        // Google Drive songs play from a downloaded copy in the Drive cache.
+        playlist_.setCurrent(index);
+        if (plWin_) plWin_->showCurrent();
+        const std::wstring fileId = gdrive::GoogleDrive::fileIdFromUri(path);
+        std::wstring local;
+        if (drive_ && drive_->cachedPath(fileId, local)) {  // usually: it was downloaded ahead
+            startIndex(index, local);
+            return;
+        }
+        engine_.stop();
+        infoText_ = L"Downloading from Google Drive: " + playlist_.at(size_t(index)).title;
+        marqueeOffset_ = 0;
+        updateMarqueeTimer();
+        render();
+        auto drive = drive_;
+        auto out = std::make_shared<std::wstring>();
+        auto error = std::make_shared<std::wstring>();
+        auto ok = std::make_shared<bool>(false);
+        runAsync([drive, fileId, out, error, ok] { if (drive) *ok = drive->download(fileId, *out, *error); },
+                 [this, index, serial, path, out, error, ok] {
+                     if (serial != playSerial_) {  // another track was chosen meanwhile
+                         if (*ok && *out != driveFilePlaying_ && *out != driveFileQueued_) drive_->release(*out);
+                         return;
+                     }
+                     if (!*ok) {
+                         refreshTrackInfo();
+                         render();
+                         MessageBoxW(hwnd_, (L"Could not play this song from Google Drive:\n" + *error).c_str(),
+                                     L"Google Drive", MB_OK | MB_ICONWARNING);
+                         return;
+                     }
+                     if (size_t(index) >= playlist_.size() || playlist_.at(size_t(index)).path != path) return;
+                     startIndex(index, *out);
+                 });
+        return;
+    }
     if (path.rfind(L"spotify:", 0) == 0) {
         // Same steps as playing from search, also for entries saved from an earlier session:
         // make sure the engine has a fresh token, then settle which id is playable here, then start.
@@ -501,12 +562,14 @@ void MainWindow::playIndex(int index) {
     startIndex(index);
 }
 
-void MainWindow::startIndex(int index) {
+void MainWindow::startIndex(int index, const std::wstring& openPath) {
     cacheTick_ = 0;
     if (index < 0 || size_t(index) >= playlist_.size()) return;
     playlist_.setCurrent(index);
     if (plWin_) plWin_->showCurrent();
-    if (!engine_.open(playlist_.at(size_t(index)).path)) { render(); return; }
+    const bool opened = engine_.open(openPath.empty() ? playlist_.at(size_t(index)).path : openPath);
+    setDriveFiles(openPath, driveFileQueued_);  // the engine let go of the previous song: its copy can go
+    if (!opened) { render(); return; }
     refreshTrackInfo();
     if (trackInfo_.durationSec > 0) playlist_.setDuration(size_t(index), trackInfo_.durationSec);
     engine_.play();
@@ -548,7 +611,11 @@ void MainWindow::onEngineEvent(EngineEvent e) {
             if (queuedIndex_ >= 0 && size_t(queuedIndex_) < playlist_.size()) {
                 const int i = queuedIndex_;
                 playlist_.setCurrent(i);
-                engine_.updateInfoFor(playlist_.at(size_t(i)).path);
+                const std::wstring& nowPath = playlist_.at(size_t(i)).path;
+                const bool fromDrive = gdrive::GoogleDrive::isDriveUri(nowPath) && !driveFileQueued_.empty();
+                engine_.updateInfoFor(fromDrive ? driveFileQueued_ : nowPath);
+                // The previous song is over: its Drive copy (if any) is deleted, the queued one is now playing.
+                setDriveFiles(fromDrive ? driveFileQueued_ : std::wstring(), std::wstring());
                             if (trackInfo_.durationSec > 0) playlist_.setDuration(size_t(i), trackInfo_.durationSec);
                 requeueNext();
                 if (plWin_) plWin_->refresh();
@@ -987,7 +1054,11 @@ LRESULT MainWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             DestroyWindow(h);
             return 0;
+        case WM_ENDSESSION:  // Windows is logging off or shutting down: WM_DESTROY may never come
+            if (w) shutdownDrive();
+            return 0;
         case WM_DESTROY:
+            shutdownDrive();
             LibraryWindow::close();
             if (trayIconActive_) { Shell_NotifyIconW(NIM_DELETE, &trayIcon_); trayIconActive_ = false; }
             saveSettings();
@@ -1064,6 +1135,8 @@ void MainWindow::applySettings() {
     // Only now: asked earlier, the engine would get the search login's token although a playback login exists.
     if ((spotifyAuth_ && spotifyAuth_->connected()) || (spotifyPlaybackAuth_ && spotifyPlaybackAuth_->connected()))
         refreshSpotifyToken(kSpotifyTokenMinLifeSec, {});
+    applyDriveClient();
+    if (drive_ && drive_->hasClient()) drive_->loadStored();
     updateTrayIcon();
     initLibrary();
 
@@ -1228,7 +1301,100 @@ void MainWindow::openSettingsWindow() {
                  });
     };
     cb.disconnectSpotify = [this] { spotifyAuth_->disconnect(); };
+    cb.getDriveStatus = [this]() -> std::wstring {
+        if (!drive_ || !drive_->connected()) return L"Not connected.";
+        const std::wstring name = drive_->accountName();
+        return name.empty() ? L"Connected to Google Drive." : L"Connected to Google Drive as " + name + L".";
+    };
+    cb.connectDrive = [this](std::function<void(const std::wstring&)> done) {
+        auto drive = drive_;
+        auto message = std::make_shared<std::wstring>();
+        runAsync([drive, message] { drive->authorize(*message); },
+                 [message, done = std::move(done)] {
+                     if (done) done(*message);
+                 });
+    };
+    cb.cancelDriveLogin = [this] { drive_->cancelAuthorize(); };
+    cb.disconnectDrive = [this] { drive_->disconnect(); };
     SettingsWindow::show(hwnd_, hinst_, cb);
+}
+
+void MainWindow::applyDriveClient() {
+    if (!drive_ || !settings_) return;
+    // The client built into this copy of Wnamp. A googledriveclientid/googledriveclientsecret pair in
+    // settings.ini replaces it (for builds made without one; there is no UI for it on purpose).
+    const SettingsData& d = settings_->data;
+    if (!d.googleDriveClientId.empty() && !d.googleDriveClientSecret.empty())
+        drive_->setClient(d.googleDriveClientId, d.googleDriveClientSecret);
+    else
+        drive_->setClient(gdrive::builtinClientId(), gdrive::builtinClientSecret());
+}
+
+void MainWindow::setDriveFiles(const std::wstring& playing, const std::wstring& queued) {
+    const std::wstring oldPlaying = driveFilePlaying_, oldQueued = driveFileQueued_;
+    driveFilePlaying_ = playing;
+    driveFileQueued_ = queued;
+    if (!drive_) return;
+    for (const std::wstring& old : {oldPlaying, oldQueued})
+        if (!old.empty() && old != playing && old != queued) drive_->release(old);
+}
+
+void MainWindow::prefetchDrive(const std::wstring& fileId) {
+    if (!drive_ || fileId.empty() || driveFetching_.count(fileId)) return;
+    driveFetching_.insert(fileId);
+    auto drive = drive_;
+    auto out = std::make_shared<std::wstring>();
+    auto error = std::make_shared<std::wstring>();
+    auto ok = std::make_shared<bool>(false);
+    runAsync([drive, fileId, out, error, ok] { *ok = drive->download(fileId, *out, *error); },
+             [this, fileId, out, ok] {
+                 driveFetching_.erase(fileId);
+                 if (!*ok) return;  // playIndex() tries again (and reports the error) when the song is due
+                 const bool stillNext = queuedIndex_ >= 0 && size_t(queuedIndex_) < playlist_.size() &&
+                                        playlist_.at(size_t(queuedIndex_)).path == gdrive::GoogleDrive::makeUri(fileId);
+                 if (stillNext) requeueNext();
+                 else if (*out != driveFilePlaying_ && *out != driveFileQueued_) drive_->release(*out);
+             });
+}
+
+void MainWindow::openDriveBrowser() {
+    if (!drive_ || !drive_->connected()) {
+        MessageBoxW(hwnd_, L"Connect your Google Drive first: Settings > Google Drive.", L"Google Drive",
+                    MB_OK | MB_ICONINFORMATION);
+        openSettingsWindow();
+        return;
+    }
+    DriveBrowserWindow::Callbacks cb;
+    cb.drive = drive_;
+    cb.runAsync = [this](std::function<void()> work, std::function<void()> done) {
+        runAsync(std::move(work), std::move(done));
+    };
+    cb.play = [this](const std::vector<DriveBrowserWindow::Song>& songs) { addDriveSongs(songs, true); };
+    cb.add = [this](const std::vector<DriveBrowserWindow::Song>& songs) { addDriveSongs(songs, false); };
+    DriveBrowserWindow::show(hwnd_, hinst_, cb);
+}
+
+void MainWindow::addDriveSongs(const std::vector<DriveBrowserWindow::Song>& songs, bool play) {
+    if (songs.empty()) return;
+    const size_t first = playlist_.size();
+    for (const auto& song : songs) {
+        // The file name without its extension, until the downloaded copy's tags say more.
+        const size_t dot = song.name.find_last_of(L'.');
+        const std::wstring title = dot == std::wstring::npos || dot == 0 ? song.name : song.name.substr(0, dot);
+        playlist_.add(gdrive::GoogleDrive::makeUri(song.fileId), title);
+    }
+    if (plWin_) plWin_->refresh();
+    savePlaylist();
+    if (play) playIndex(int(first));
+    else requeueNext();  // the current song may now have a next one
+}
+
+void MainWindow::shutdownDrive() {
+    if (!drive_) return;
+    // A song that is still open cannot be deleted, so playback stops first. (Files still locked anyway
+    // are removed by the next start.)
+    engine_.stop();
+    drive_->shutdown();
 }
 
 void MainWindow::updateTrayIcon() {
@@ -1311,6 +1477,7 @@ void MainWindow::showMenu() {
         case kLibrary:  openLibrary(); break;
         case kRadio:    showRadioMenu(); break;
         case kSpotify:  openSpotifySearch(); break;
+        case kGoogleDrive: openDriveBrowser(); break;
         case kClipUrl: {
             std::wstring url;
             if (OpenClipboard(hwnd_)) {

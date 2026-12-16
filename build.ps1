@@ -18,6 +18,15 @@ if ($GStreamerRoot -and (Test-Path "$GStreamerRoot\include\gstreamer-1.0")) {
     $cfg += '-DWNAMP_GSTREAMER=OFF'
 }
 
+# Built-in Google Drive client, so users only click Connect: $GDriveClientId / $GDriveClientSecret from
+# local.config.ps1, or the WNAMP_GDRIVE_CLIENT_ID / WNAMP_GDRIVE_CLIENT_SECRET environment variables.
+# Always passed (empty when unset) so removing them really removes them from the next build.
+if (-not $GDriveClientId) { $GDriveClientId = $env:WNAMP_GDRIVE_CLIENT_ID }
+if (-not $GDriveClientSecret) { $GDriveClientSecret = $env:WNAMP_GDRIVE_CLIENT_SECRET }
+if (-not ($GDriveClientId -and $GDriveClientSecret)) { $GDriveClientId = ''; $GDriveClientSecret = '' }
+$cfg += "-DWNAMP_GDRIVE_CLIENT_ID=$GDriveClientId"
+$cfg += "-DWNAMP_GDRIVE_CLIENT_SECRET=$GDriveClientSecret"
+
 & cmake @cfg *>&1 | Tee-Object -FilePath build.log
 & cmake --build build --config Release *>&1 | Tee-Object -FilePath build.log -Append
 Write-Host ""

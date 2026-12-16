@@ -49,7 +49,7 @@ std::vector<Item> items(bool playlist, bool eq, bool top) {
 void entriesAndOrder() {
     const std::vector<std::wstring> expected = {
         L"Settings...\tAlt+S", L"Play file...", L"Music library...\tAlt+L", L"Radio...", L"Spotify...",
-        L"Play stream URL from clipboard", L"", L"Playlist Editor\tAlt+E", L"Equalizer\tAlt+G",
+        L"Google Drive...", L"Play stream URL from clipboard", L"", L"Playlist Editor\tAlt+E", L"Equalizer\tAlt+G",
         L"Always on top", L"", L"Exit"};
     const std::vector<Item> menu = items(false, false, false);
     CHECK(menu.size() == expected.size());
@@ -67,6 +67,28 @@ void spotifyIsATopLevelCommandNextToRadio() {
         CHECK(i > 0 && menu[i - 1].id == mainmenu::kRadio);
     }
     CHECK(found == 1);
+}
+
+void googleDriveIsATopLevelCommandAfterSpotify() {
+    const std::vector<Item> menu = items(false, false, false);
+    int found = 0;
+    for (size_t i = 0; i < menu.size(); ++i) {
+        if (menu[i].id != mainmenu::kGoogleDrive) continue;
+        ++found;
+        CHECK(menu[i].label == L"Google Drive...");
+        CHECK(!menu[i].submenu);
+        CHECK(!menu[i].checked);
+        CHECK(i > 0 && menu[i - 1].id == mainmenu::kSpotify);
+    }
+    CHECK(found == 1);
+}
+
+void commandIdsAreUnique() {
+    std::vector<UINT> ids;
+    for (const Item& item : items(true, true, true))
+        if (item.id) ids.push_back(item.id);
+    for (size_t i = 0; i < ids.size(); ++i)
+        for (size_t j = i + 1; j < ids.size(); ++j) CHECK(ids[i] != ids[j]);
 }
 
 void checkMarksFollowTheFlags() {
@@ -89,6 +111,8 @@ int main() {
     } tests[] = {
         {"entriesAndOrder", entriesAndOrder},
         {"spotifyIsATopLevelCommandNextToRadio", spotifyIsATopLevelCommandNextToRadio},
+        {"googleDriveIsATopLevelCommandAfterSpotify", googleDriveIsATopLevelCommandAfterSpotify},
+        {"commandIdsAreUnique", commandIdsAreUnique},
         {"checkMarksFollowTheFlags", checkMarksFollowTheFlags},
     };
     for (const auto& test : tests) {

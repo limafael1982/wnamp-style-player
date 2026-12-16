@@ -5,7 +5,7 @@
 // MainWindow shows it and acts on the command that was picked.
 namespace mainmenu {
 
-enum Command : UINT { kSettings = 1, kOpen, kLibrary, kRadio, kSpotify, kClipUrl, kPlaylist, kEq, kTop, kExit };
+enum Command : UINT { kSettings = 1, kOpen, kLibrary, kRadio, kSpotify, kGoogleDrive, kClipUrl, kPlaylist, kEq, kTop, kExit };
 
 // A new popup menu with the check marks set from the arguments. The caller destroys it (DestroyMenu).
 HMENU build(bool playlistOn, bool equalizerOn, bool alwaysOnTop);

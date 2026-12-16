@@ -42,6 +42,12 @@ struct SettingsData {
     // belongs to a confidential app; it is stored in settings.ini, which is never committed.
     std::wstring spotifyPlaybackClientId;
     std::wstring spotifyPlaybackClientSecret;
+    // Optional replacement for the Google OAuth client (type "Desktop app") built into Wnamp, for builds
+    // made without one. Only set by hand in settings.ini; empty = built-in. Google does not treat a desktop client's secret as
+    // confidential; it is kept in settings.ini, which is never committed. The login itself lives
+    // encrypted in %APPDATA%\wnamp\gdrive.dat.
+    std::wstring googleDriveClientId;
+    std::wstring googleDriveClientSecret;
     // User-editable radio station list. Seeded from the built-in defaults the first
     // time settings.ini is written; after that, whatever the user saved (add/edit/
     // remove, including an intentionally empty list) is kept as-is.

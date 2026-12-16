@@ -74,6 +74,18 @@ if(WNAMP_GSTREAMER)
   target_link_libraries(wnamp_audio PUBLIC gstreamer-1.0 gstpbutils-1.0 gobject-2.0 glib-2.0)
 endif()
 
+# --- built-in Google Drive client ------------------------------------------------------
+# The OAuth client (type "Desktop app") users sign in through, so they never need a Google Cloud
+# project. Set by build.ps1 from local.config.ps1; written to a header in the build folder only.
+set(WNAMP_GDRIVE_CLIENT_ID "" CACHE STRING "Built-in Google OAuth Client ID (Desktop app) for Google Drive")
+set(WNAMP_GDRIVE_CLIENT_SECRET "" CACHE STRING "Built-in Google OAuth Client secret for Google Drive")
+configure_file(src/gdrive/BuiltinClient.h.in "${CMAKE_BINARY_DIR}/generated/gdrive_builtin_client.h" @ONLY)
+if(WNAMP_GDRIVE_CLIENT_ID)
+  message(STATUS "Google Drive: built-in client configured")
+else()
+  message(STATUS "Google Drive: no built-in client: Connect will not work (set $GDriveClientId and $GDriveClientSecret in local.config.ps1)")
+endif()
+
 # --- app -----------------------------------------------------------------
 add_executable(wnamp WIN32
   src/main.cpp
@@ -121,13 +133,19 @@ add_executable(wnamp WIN32
   src/library/Library.cpp
   src/ui/LibraryWindow.h
   src/ui/LibraryWindow.cpp
+  src/gdrive/GoogleDrive.h
+  src/gdrive/GoogleDrive.cpp
+  src/gdrive/BuiltinClient.h
+  src/gdrive/BuiltinClient.cpp
+  src/ui/DriveBrowserWindow.h
+  src/ui/DriveBrowserWindow.cpp
   resources/app.manifest
   resources/app.rc)
 
-target_include_directories(wnamp PRIVATE src)
+target_include_directories(wnamp PRIVATE src "${CMAKE_BINARY_DIR}/generated")
 target_compile_definitions(wnamp PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(wnamp PRIVATE wnamp_audio miniz sqlite3 user32 gdi32 ole32 windowscodecs comdlg32 shell32 uuid winhttp
-                      ws2_32 bcrypt crypt32 comctl32 uxtheme)
+                      ws2_32 bcrypt crypt32 comctl32 uxtheme shlwapi)
 if(MSVC)
   target_compile_options(wnamp PRIVATE /W4 /utf-8 /permissive-)
 endif()

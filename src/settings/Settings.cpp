@@ -287,6 +287,8 @@ bool Settings::load() {
         else if (key == "spotifyclientid") loaded.spotifyClientId = toWide(val);
         else if (key == "spotifyplaybackclientid") loaded.spotifyPlaybackClientId = toWide(val);
         else if (key == "spotifyplaybackclientsecret") loaded.spotifyPlaybackClientSecret = toWide(val);
+        else if (key == "googledriveclientid") loaded.googleDriveClientId = toWide(val);
+        else if (key == "googledriveclientsecret") loaded.googleDriveClientSecret = toWide(val);
         else if (key == "librarymonitor") { if (parseBool(val, boolVal)) loaded.libraryMonitor = boolVal; }
         else if (key == "libraryscanonstartup") { if (parseBool(val, boolVal)) loaded.libraryScanOnStartup = boolVal; }
         else if (key == "librarycount") {
@@ -380,6 +382,8 @@ bool Settings::save() const {
     put("spotifyclientid", toUtf8(current.spotifyClientId));
     put("spotifyplaybackclientid", toUtf8(current.spotifyPlaybackClientId));
     put("spotifyplaybackclientsecret", toUtf8(current.spotifyPlaybackClientSecret));
+    put("googledriveclientid", toUtf8(current.googleDriveClientId));
+    put("googledriveclientsecret", toUtf8(current.googleDriveClientSecret));
     putBool("librarymonitor", current.libraryMonitor);
     putBool("libraryscanonstartup", current.libraryScanOnStartup);
     if (current.libraryConfigured) {

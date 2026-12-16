@@ -13,6 +13,8 @@
 
 #include "audio/IEngine.h"
 #include "radio/RadioMenu.h"
+#include "gdrive/GoogleDrive.h"
+#include "ui/DriveBrowserWindow.h"
 #include "library/Library.h"
 #include "playlist/Playlist.h"
 #include "playlist/TagLoader.h"
@@ -89,7 +91,9 @@ private:
     double position();   // cached engine queries (refreshed at most every ~100 ms)
     double duration();
     void playIndex(int index);
-    void startIndex(int index);  // opens and plays playlist_[index] right away
+    // Opens and plays playlist_[index] right away. `openPath`, when given, is what the engine opens instead
+    // of the entry's own path (the downloaded copy of a Google Drive song).
+    void startIndex(int index, const std::wstring& openPath = std::wstring());
     // Spotify ids that come from other apps can be unplayable in the account's country; the API gives the
     // playable (relinked) id, as it does for search results. Calls `done` (UI thread) when that is settled.
     void resolveSpotifyEntry(const std::wstring& uri, std::function<void()> done);
@@ -143,6 +147,19 @@ private:
     std::shared_ptr<spotify::Auth> spotifyAuth_;  // shared: worker threads keep it alive past this window
     // Used only for the token handed to spotifyaudiosrc; falls back to spotifyAuth_ when unset.
     std::shared_ptr<spotify::Auth> spotifyPlaybackAuth_;
+    // Google Drive login, API and download cache. Shared: worker threads keep it alive past this window.
+    std::shared_ptr<gdrive::GoogleDrive> drive_;
+    void shutdownDrive();  // stops playback first, then deletes the downloaded songs
+    void openDriveBrowser();
+    void applyDriveClient();  // the user's own Google client from Settings, else the built-in one
+    void addDriveSongs(const std::vector<DriveBrowserWindow::Song>& songs, bool play);
+    // gdrive: entries play from a downloaded copy. These two are the copies in use (empty if none);
+    // setDriveFiles() records the new ones and deletes any older copy that is no longer either.
+    void setDriveFiles(const std::wstring& playing, const std::wstring& queued);
+    void prefetchDrive(const std::wstring& fileId);  // downloads the next song ahead, then requeues
+    std::wstring driveFilePlaying_;
+    std::wstring driveFileQueued_;
+    std::set<std::wstring> driveFetching_;  // file ids being downloaded ahead
     IEngine& engine_;
     HWND hwnd_ = nullptr;
     std::shared_ptr<Skin> skin_;

@@ -83,6 +83,7 @@ bool readFile(const std::wstring& path, std::string& out) {
 std::wstring resolveEntry(const std::wstring& entry, const std::filesystem::path& baseDir) {
     if (entry.find(L"://") != std::wstring::npos) return entry;  // stream URL
     if (entry.rfind(L"spotify:", 0) == 0) return entry;           // spotify:track:<id> is a URI, not a path
+    if (entry.rfind(L"gdrive:", 0) == 0) return entry;            // gdrive:<file id> (Google Drive) too
     std::wstring normalized = entry;
     std::replace(normalized.begin(), normalized.end(), L'/', L'\\');
     std::filesystem::path entryPath(normalized);
@@ -209,7 +210,7 @@ std::string percentEncode(const std::string& utf8) {
 }
 
 bool isUrlLike(const std::wstring& text) {
-    return text.find(L"://") != std::wstring::npos || text.rfind(L"spotify:", 0) == 0;
+    return text.find(L"://") != std::wstring::npos || text.rfind(L"spotify:", 0) == 0 || text.rfind(L"gdrive:", 0) == 0;
 }
 
 // <location> / <image> text as Strawberry writes it: absolute path with "/" separators (or the URL as
@@ -369,7 +370,7 @@ std::wstring xspfValueToWide(const std::string& loc) {
         else if (rest.size() >= 3 && rest[0] == '/' && rest[2] == ':') rest.erase(0, 1);
         return utf8ToWide(percentDecode(rest));
     }
-    if (loc.find("://") != std::string::npos || loc.rfind("spotify:", 0) == 0)
+    if (loc.find("://") != std::string::npos || loc.rfind("spotify:", 0) == 0 || loc.rfind("gdrive:", 0) == 0)
         return utf8ToWide(loc);  // plain URL: leave the encoding alone
     return utf8ToWide(percentDecode(loc));
 }

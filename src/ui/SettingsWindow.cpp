@@ -39,12 +39,14 @@ constexpr int kIdLibUpdate = 53;
 constexpr int kIdLibFull = 54;
 constexpr int kIdLibMonitor = 55;
 constexpr int kIdLibStartup = 56;
+constexpr int kIdDriveConnect = 62;
+constexpr int kIdDriveDisconnect = 63;
 constexpr UINT_PTR kLibStatusTimer = 1;
 
 // main.bmp is 275px wide; titlebar.bmp's active strip starts at x=27 (see loadSkinPreview).
 constexpr int kSkinMainW = 275;
 
-enum class Page { Skin = 0, Behavior = 1, Radios = 2, Spotify = 3, Library = 4 };
+enum class Page { Skin = 0, Behavior = 1, Radios = 2, Spotify = 3, Library = 4, GoogleDrive = 5 };
 
 struct State {
     HWND hwnd = nullptr;
@@ -109,6 +111,13 @@ struct State {
     HWND libStartupCheck = nullptr;
     HWND libStatus = nullptr;
     std::vector<std::wstring> libDirs;
+
+    // Google Drive page: just Connect / Disconnect; signing in happens in a small browser window.
+    HWND driveIntro = nullptr;
+    HWND driveConnectBtn = nullptr;
+    HWND driveDisconnectBtn = nullptr;
+    HWND driveStatus = nullptr;
+    bool driveWaiting = false;  // a browser login is in progress
 };
 
 std::unique_ptr<State> g_state;
@@ -132,7 +141,8 @@ void applyFont(State& st) {
                    st.spotifyHelp, st.spotifyConnectBtn, st.spotifyDisconnectBtn, st.spotifyStatus,
                    st.spotifyPlaybackIdLabel, st.spotifyPlaybackIdEdit, st.spotifyPlaybackSecretLabel,
                    st.spotifyPlaybackSecretEdit, st.libLabel, st.libList, st.libAddBtn, st.libRemoveBtn,
-                   st.libUpdateBtn, st.libFullBtn, st.libMonitorCheck, st.libStartupCheck, st.libStatus})
+                   st.libUpdateBtn, st.libFullBtn, st.libMonitorCheck, st.libStartupCheck, st.libStatus,
+                   st.driveIntro, st.driveConnectBtn, st.driveDisconnectBtn, st.driveStatus})
         if (h) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(st.font), TRUE);
 }
 
@@ -239,6 +249,16 @@ void refreshSpotifyStatus(State& st) {
     SetWindowTextW(st.spotifyStatus, text.c_str());
 }
 
+void refreshDriveStatus(State& st) {
+    if (!st.driveStatus) return;
+    const std::wstring text =
+        st.driveWaiting ? std::wstring(L"Waiting for you to choose your Google account in the sign-in window... "
+                                       L"(Disconnect cancels)")
+                        : (st.callbacks.getDriveStatus ? st.callbacks.getDriveStatus() : std::wstring());
+    SetWindowTextW(st.driveStatus, text.c_str());
+    EnableWindow(st.driveConnectBtn, !st.driveWaiting);
+}
+
 void refreshLibraryStatus(State& st) {
     if (!st.libStatus) return;
     const std::wstring text = st.callbacks.getLibraryStatus ? st.callbacks.getLibraryStatus() : std::wstring();
@@ -297,12 +317,13 @@ void loadFromCallbacks(State& st) {
         SendMessageW(st.libStartupCheck, BM_SETCHECK,
                      st.callbacks.getLibraryScanOnStartup() ? BST_CHECKED : BST_UNCHECKED, 0);
     refreshLibraryStatus(st);
+    refreshDriveStatus(st);
 }
 
 void showPage(State& st, Page page) {
     st.page = page;
-    const int show[5] = {page == Page::Skin, page == Page::Behavior, page == Page::Radios, page == Page::Spotify,
-                         page == Page::Library};
+    const int show[6] = {page == Page::Skin, page == Page::Behavior, page == Page::Radios, page == Page::Spotify,
+                         page == Page::Library, page == Page::GoogleDrive};
     for (HWND h : {st.skinLabel, st.skinName, st.skinList, st.skinApplyBtn, st.skinBrowseBtn})
         ShowWindow(h, show[0] ? SW_SHOW : SW_HIDE);
     for (HWND h : {st.trayCheck, st.backgroundCheck}) ShowWindow(h, show[1] ? SW_SHOW : SW_HIDE);
@@ -317,6 +338,8 @@ void showPage(State& st, Page page) {
     for (HWND h : {st.libLabel, st.libList, st.libAddBtn, st.libRemoveBtn, st.libUpdateBtn, st.libFullBtn,
                    st.libMonitorCheck, st.libStartupCheck, st.libStatus})
         ShowWindow(h, show[4] ? SW_SHOW : SW_HIDE);
+    for (HWND h : {st.driveIntro, st.driveConnectBtn, st.driveDisconnectBtn, st.driveStatus})
+        ShowWindow(h, show[5] ? SW_SHOW : SW_HIDE);
     if (page == Page::Library) refreshLibraryStatus(st);
     InvalidateRect(st.hwnd, nullptr, TRUE);  // the preview panel is custom-painted, not a child window
 }
@@ -395,6 +418,25 @@ void drawCategoryIcon(HDC dc, int cx, int cy, int size, Page page, COLORREF colo
             Polyline(dc, tab, 4);
             break;
         }
+        case Page::GoogleDrive: {  // a generic cloud (not any service's logo)
+            // The union of two bumps and a flat base, outlined once.
+            const int base = cy + half / 2;
+            const int bumpSmall = size * 2 / 5, bumpBig = size * 3 / 5;
+            HRGN cloud = CreateRoundRectRgn(cx - half, base - bumpSmall, cx + half + 1, base + 1, bumpSmall, bumpSmall);
+            HRGN left = CreateEllipticRgn(cx - half + size / 8, base - bumpSmall - size / 6, cx - half + size / 8 + bumpSmall,
+                                          base - size / 6 + 1);
+            HRGN right = CreateEllipticRgn(cx - size / 10, base - bumpBig - size / 10, cx - size / 10 + bumpBig, base - size / 10);
+            CombineRgn(cloud, cloud, left, RGN_OR);
+            CombineRgn(cloud, cloud, right, RGN_OR);
+            HBRUSH outline = CreateSolidBrush(color);
+            const int thick = std::max(1, size / 12);
+            FrameRgn(dc, cloud, outline, thick, thick);
+            DeleteObject(outline);
+            DeleteObject(right);
+            DeleteObject(left);
+            DeleteObject(cloud);
+            break;
+        }
         case Page::Spotify: {  // a generic music note (not any service's logo)
             const int headR = std::max(2, size / 6);
             const int stemX = cx + size / 8;
@@ -461,7 +503,7 @@ void buildControls(State& st, HWND h, HINSTANCE hi) {
                                      LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
                                  scaled(st, 10), scaled(st, 10), scaled(st, 128), scaled(st, 410), h,
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSidebar)), hi, nullptr);
-    for (const wchar_t* name : {L"Skin", L"Behavior", L"Radios", L"Spotify", L"Library"})
+    for (const wchar_t* name : {L"Skin", L"Behavior", L"Radios", L"Spotify", L"Library", L"Google Drive"})
         SendMessageW(st.sidebar, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
     SendMessageW(st.sidebar, LB_SETCURSEL, 0, 0);
 
@@ -557,6 +599,20 @@ void buildControls(State& st, HWND h, HINSTANCE hi) {
                                     scaled(st, 342), pageW, scaled(st, 20), BS_AUTOCHECKBOX);
     st.libStatus = makeStatic(h, hi, L"", pageX, scaled(st, 374), pageW, scaled(st, 36));
 
+    // Google Drive page.
+    st.driveIntro = makeStatic(
+        h, hi,
+        L"Play the music in your Google Drive. Click Connect and choose your Google account in the small "
+        L"window that opens.\r\n\r\n"
+        L"Wnamp only reads your files and never changes them, and it never sees your password. Songs "
+        L"downloaded to play are deleted when the player closes.",
+        pageX, scaled(st, 14), pageW, scaled(st, 92));
+    st.driveConnectBtn = makeButton(h, hi, kIdDriveConnect, L"Connect to Google Drive", pageX, scaled(st, 112),
+                                    scaled(st, 170), scaled(st, 26));
+    st.driveDisconnectBtn = makeButton(h, hi, kIdDriveDisconnect, L"Disconnect", pageX + scaled(st, 180),
+                                       scaled(st, 112), scaled(st, 110), scaled(st, 26));
+    st.driveStatus = makeStatic(h, hi, L"", pageX, scaled(st, 146), pageW, scaled(st, 52));
+
     applyFont(st);
     showPage(st, Page::Skin);  // sets the correct WS_VISIBLE state for every control above
 }
@@ -639,6 +695,26 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             } else if (id == kIdSpotifyDisconnect && code == BN_CLICKED) {
                 if (st->callbacks.disconnectSpotify) st->callbacks.disconnectSpotify();
                 refreshSpotifyStatus(*st);
+            } else if (id == kIdDriveConnect && code == BN_CLICKED) {
+                if (st->callbacks.connectDrive) {
+                    st->driveWaiting = true;
+                    refreshDriveStatus(*st);
+                    st->callbacks.connectDrive([](const std::wstring& message) {
+                        State* cur = g_state.get();  // the window may have been closed meanwhile
+                        if (!cur || !cur->hwnd || !IsWindow(cur->hwnd)) return;
+                        cur->driveWaiting = false;
+                        refreshDriveStatus(*cur);
+                        if (!message.empty())
+                            MessageBoxW(cur->hwnd, message.c_str(), L"Google Drive", MB_OK | MB_ICONWARNING);
+                    });
+                }
+            } else if (id == kIdDriveDisconnect && code == BN_CLICKED) {
+                if (st->driveWaiting) {
+                    if (st->callbacks.cancelDriveLogin) st->callbacks.cancelDriveLogin();  // done() resets the state
+                } else {
+                    if (st->callbacks.disconnectDrive) st->callbacks.disconnectDrive();
+                    refreshDriveStatus(*st);
+                }
             } else if (id == kIdLibAdd && code == BN_CLICKED) {
                 const std::wstring dir = pickFolderDialog(h, L"Add a music folder to the library");
                 if (!dir.empty() &&

@@ -33,6 +33,17 @@ if(MSVC)
   target_compile_options(main_menu_tests PRIVATE /W4 /utf-8 /permissive- /EHsc)
 endif()
 
+add_executable(google_drive_tests
+  GoogleDriveTests.cpp
+  ${SRC}/gdrive/GoogleDrive.cpp)
+target_include_directories(google_drive_tests PRIVATE ${SRC})
+target_compile_definitions(google_drive_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(google_drive_tests PRIVATE winhttp ws2_32 bcrypt crypt32 shell32 ole32 shlwapi)
+if(MSVC)
+  target_compile_options(google_drive_tests PRIVATE /W4 /utf-8 /permissive- /EHsc)
+endif()
+
 enable_testing()
 add_test(NAME main_menu_tests COMMAND main_menu_tests)
+add_test(NAME google_drive_tests COMMAND google_drive_tests)
 add_test(NAME wnamp_tests COMMAND wnamp_tests "${CMAKE_CURRENT_SOURCE_DIR}/data")

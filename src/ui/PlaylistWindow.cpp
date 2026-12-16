@@ -32,6 +32,7 @@ enum MenuId : UINT {
 // Shown in front of each row, only in this window: the entry's title itself is not changed.
 const wchar_t* sourcePrefix(const std::wstring& path) {
     if (path.rfind(L"spotify:", 0) == 0) return L"[Spotify] ";
+    if (path.rfind(L"gdrive:", 0) == 0) return L"[Gdrive] ";
     if (path.find(L"://") != std::wstring::npos) return L"[Radio] ";  // stream URL
     return L"[Local] ";
 }

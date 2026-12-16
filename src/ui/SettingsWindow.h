@@ -8,7 +8,7 @@
 #include "radio/Station.h"
 
 // Modeless preferences window: a sidebar of categories ("Skin", "Behavior",
-// "Radios", "Spotify", "Library") with a matching page on the right. Every control applies its change
+// "Radios", "Spotify", "Library", "Google Drive") with a matching page on the right. Every control applies its change
 // immediately through the supplied callbacks — there is no OK/Cancel/Apply split,
 // the same immediate-effect style as the rest of the app's secondary windows
 // (EqWindow, PlaylistWindow).
@@ -30,6 +30,8 @@ public:
     // Starts the Spotify browser login. The work is asynchronous; `done` is called later on the
     // UI thread with a message to show (empty on success is fine: the status line refreshes).
     using SpotifyConnector = std::function<void(std::function<void(const std::wstring& message)> done)>;
+    // Starts the Google Drive browser login, same contract as above.
+    using DriveConnector = std::function<void(std::function<void(const std::wstring& message)> done)>;
 
     struct Callbacks {
         StringGetter currentSkinPath;  // full path of the applied skin, for display + list highlight
@@ -67,6 +69,12 @@ public:
         BoolSetter setLibraryScanOnStartup;
         std::function<void(bool full)> rescanLibrary;  // false: update (new/changed files), true: re-read everything
         StringGetter getLibraryStatus;         // "1234 songs (scanning...)"
+
+        // Google Drive page: Connect opens a small sign-in window of the user's browser.
+        StringGetter getDriveStatus;  // "Connected as ..." / "Not connected."
+        DriveConnector connectDrive;
+        std::function<void()> cancelDriveLogin;  // the user gave up waiting for the browser
+        std::function<void()> disconnectDrive;
     };
 
     // Opens the window (or brings an already-open one to front and refreshes its

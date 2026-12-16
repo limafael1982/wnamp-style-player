@@ -10,6 +10,7 @@ HMENU build(bool playlistOn, bool equalizerOn, bool alwaysOnTop) {
     AppendMenuW(m, MF_STRING, kLibrary, L"Music library...\tAlt+L");
     AppendMenuW(m, MF_STRING, kRadio, L"Radio...");
     AppendMenuW(m, MF_STRING, kSpotify, L"Spotify...");
+    AppendMenuW(m, MF_STRING, kGoogleDrive, L"Google Drive...");
     AppendMenuW(m, MF_STRING, kClipUrl, L"Play stream URL from clipboard");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (playlistOn ? MF_CHECKED : 0), kPlaylist, L"Playlist Editor\tAlt+E");

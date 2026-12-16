@@ -334,6 +334,29 @@ void test_m3u_spotify_and_url() {
     }
 }
 
+// Google Drive songs are "gdrive:<file id>": a link, never a path, and their titles come from the playlist.
+void test_gdrive_entries_survive_every_format() {
+    Playlist pl;
+    pl.add(L"gdrive:1AbC_d-9xyz", L"01 - Intro");
+    pl.add(L"C:\\local.mp3", L"Local");
+    CHECK(!pl.at(0).needsTags);  // nothing to read until it is downloaded
+    pl.setDuration(0, 61.0);
+    for (const wchar_t* name : {L"drive.m3u8", L"drive.pls", L"drive.xspf"}) {
+        const std::wstring out = (tempDir() / L"sub" / name).wstring();
+        fs::create_directories(tempDir() / L"sub");
+        CHECK(savePlaylistFile(out, pl));
+        const auto entries = loadEntries(out);
+        CHECK(entries.size() == 2);
+        if (entries.size() != 2) continue;
+        CHECK_WEQ(entries[0].path, L"gdrive:1AbC_d-9xyz");  // not resolved against the playlist's folder
+        CHECK_WEQ(entries[0].title, L"01 - Intro");
+        CHECK_NEAR(entries[0].durationSec, 61.0);
+    }
+    const auto plain = loadEntries(writeTemp(L"g.m3u", "gdrive:abc\n"));
+    CHECK(plain.size() == 1);
+    if (!plain.empty()) CHECK_WEQ(plain[0].path, L"gdrive:abc");
+}
+
 void test_pls_basic_and_order() {
     const std::wstring p = writeTemp(L"a.pls", "[playlist]\nFile2=C:\\two.mp3\nFile1=C:\\one.mp3\nTitle1=One\nNumberOfEntries=2\n");
     std::vector<std::wstring> paths;
@@ -540,6 +563,7 @@ int wmain(int argc, wchar_t** argv) {
         T(test_m3u_basic),
         T(test_m3u_extinf),
         T(test_m3u_spotify_and_url),
+        T(test_gdrive_entries_survive_every_format),
         T(test_pls_basic_and_order),
         T(test_missing_file_returns_false),
         T(test_save_then_load_roundtrip_m3u8),
