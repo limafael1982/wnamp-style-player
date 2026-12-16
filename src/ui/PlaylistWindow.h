@@ -31,6 +31,7 @@ public:
     HWND hwnd() const { return hwnd_; }
     void refresh();  // playlist changed externally (current track, durations, ...)
     void listReplaced();  // the whole playlist was replaced from outside: reset selection and scroll
+    void showCurrent();   // scrolls the list so the current track is visible, then repaints
 
     void setOnClosed(std::function<void()> cb) { onClosed_ = std::move(cb); }
     void setOnPlayIndex(std::function<void(int)> cb) { onPlayIndex_ = std::move(cb); }

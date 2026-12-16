@@ -506,25 +506,6 @@ void MainWindow::startIndex(int index) {
     if (index < 0 || size_t(index) >= playlist_.size()) return;
     playlist_.setCurrent(index);
     if (plWin_) plWin_->showCurrent();
-    // A spotify:track: URI needs a fresh access token on the engine (playlists loaded from a file or
-    // from the previous session never went through the Spotify search window that sets it).
-    if (playlist_.at(size_t(index)).path.rfind(L"spotify:", 0) == 0) {
-        refreshSpotifyToken(120, [this, index](bool ok, const std::wstring& error) {
-            if (!ok) {
-                MessageBoxW(hwnd_, error.c_str(), L"Spotify", MB_OK | MB_ICONWARNING);
-                render();
-                return;
-            }
-            if (playlist_.current() != index) return;  // the user picked another track meanwhile
-            startIndex(index);
-        });
-        return;
-    }
-    startIndex(index);
-}
-
-void MainWindow::startIndex(int index) {
-    if (index < 0 || size_t(index) >= playlist_.size()) return;
     if (!engine_.open(playlist_.at(size_t(index)).path)) { render(); return; }
     refreshTrackInfo();
     if (trackInfo_.durationSec > 0) playlist_.setDuration(size_t(index), trackInfo_.durationSec);
@@ -532,22 +513,6 @@ void MainWindow::startIndex(int index) {
     requeueNext();
     if (plWin_) plWin_->refresh();
     render();
-}
-
-
-void MainWindow::openPlaylistFile(const std::wstring& path) {
-    Playlist loaded;
-    if (addPathsExpandingPlaylists(loaded, {path}) == 0) {
-        MessageBoxW(hwnd_, L"The playlist file is empty or could not be read.", L"Open playlist",
-                    MB_OK | MB_ICONWARNING);
-        return;  // keep the current playlist
-    }
-    engine_.stop();
-    queuedIndex_ = -1;
-    playlist_ = std::move(loaded);
-    if (plWin_) plWin_->resetView();
-    savePlaylist();
-    playIndex(0);
 }
 
 void MainWindow::addToPlaylistAndPlay(const std::vector<std::wstring>& paths) {
