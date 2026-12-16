@@ -481,8 +481,9 @@ void MainWindow::playIndex(int index) {
     if (index < 0 || size_t(index) >= playlist_.size()) return;
     const unsigned serial = ++playSerial_;
     const std::wstring path = playlist_.at(size_t(index)).path;
-    if (path.rfind(L"spotify:", 0) == 0 && !spotifyResolved_.count(path)) {
-        // Make sure the engine has a fresh token, then settle which id is playable here, then start.
+    if (path.rfind(L"spotify:", 0) == 0) {
+        // Same steps as playing from search, also for entries saved from an earlier session:
+        // make sure the engine has a fresh token, then settle which id is playable here, then start.
         playlist_.setCurrent(index);
         if (plWin_) plWin_->refresh();
         refreshSpotifyToken(120, [this, index, path, serial](bool ok, const std::wstring& error) {
@@ -1050,8 +1051,7 @@ void MainWindow::applySettings() {
     if (radioMenu_) radioMenu_->setStations(d.customStations);
     if (spotifyAuth_) {
         spotifyAuth_->setClientId(d.spotifyClientId);
-        if (!d.spotifyClientId.empty() && spotifyAuth_->loadStored())
-            refreshSpotifyToken(kSpotifyTokenMinLifeSec, {});
+        if (!d.spotifyClientId.empty()) spotifyAuth_->loadStored();
     }
     if (spotifyPlaybackAuth_) {
         // The playback Client ID is registered for its own redirect URI; Strawberry's app, for
@@ -1061,6 +1061,9 @@ void MainWindow::applySettings() {
         spotifyPlaybackAuth_->setClientId(d.spotifyPlaybackClientId);
         if (!d.spotifyPlaybackClientId.empty()) spotifyPlaybackAuth_->loadStored();
     }
+    // Only now: asked earlier, the engine would get the search login's token although a playback login exists.
+    if ((spotifyAuth_ && spotifyAuth_->connected()) || (spotifyPlaybackAuth_ && spotifyPlaybackAuth_->connected()))
+        refreshSpotifyToken(kSpotifyTokenMinLifeSec, {});
     updateTrayIcon();
     initLibrary();
 
