@@ -333,8 +333,8 @@ bool Settings::load() {
     if (sawLibraryCount) {
         loaded.libraryConfigured = true;
         loaded.libraryDirs.clear();
-        for (const std::wstring& dir : libraryFields)
-            if (!dir.empty()) loaded.libraryDirs.push_back(dir);
+        for (const std::wstring& libraryDir : libraryFields)
+            if (!libraryDir.empty()) loaded.libraryDirs.push_back(libraryDir);
     }
     data = std::move(loaded);
     return true;

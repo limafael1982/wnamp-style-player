@@ -135,6 +135,11 @@ void PlaylistWindow::refresh() { invalidate(); }
 
 void PlaylistWindow::listReplaced() { resetListView(); }
 
+void PlaylistWindow::showCurrent() {
+    if (playlist_.current() >= 0) ensureVisible(playlist_.current());
+    invalidate();
+}
+
 // ---------------------------------------------------------------- layout
 
 int PlaylistWindow::visibleRows() const {

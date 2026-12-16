@@ -148,9 +148,11 @@ void test_xspf_xml_entities() {
     CHECK(entries.size() == 1);
     if (entries.empty()) return;
     CHECK_WEQ(entries[0].path, L"C:\\M\\Rock & Roll.mp3");
-    CHECK_WEQ(entries[0].title, L"AC/DC <Live> \"x\" \u00e9 \u20ac");
+    CHECK_WEQ(entries[0].tagTitle, L"AC/DC <Live> \"x\" \u00e9 \u20ac");
 }
 
+// Local files keep the playlist's metadata in tagTitle/artist/album and leave `title` empty, so
+// their own tags are read; streams and Spotify tracks have no tags, so they get "Artist - Title".
 void test_xspf_metadata() {
     const auto entries = loadEntries(writeTemp(
         L"meta.xspf", xspf("<track><location>C:/a.mp3</location><title>So Real</title>"
@@ -158,15 +160,32 @@ void test_xspf_metadata() {
                           "<trackNum>1</trackNum></track>")));
     CHECK(entries.size() == 1);
     if (entries.empty()) return;
-    CHECK_WEQ(entries[0].title, L"Silent Gloves - So Real");
+    CHECK(entries[0].title.empty());
+    CHECK_WEQ(entries[0].tagTitle, L"So Real");
+    CHECK_WEQ(entries[0].artist, L"Silent Gloves");
+    CHECK_WEQ(entries[0].album, L"EP");
+    CHECK(entries[0].trackNum == 1);
     CHECK_NEAR(entries[0].durationSec, 284.797);
+}
+
+void test_xspf_stream_gets_artist_title() {
+    const auto entries = loadEntries(writeTemp(
+        L"meta2.xspf", xspf("<track><location>http://x.example/s.mp3</location><title>Song</title>"
+                           "<creator>Band</creator></track>"
+                           "<track><location>http://x.example/t.mp3</location><title>Only Title</title></track>")));
+    CHECK(entries.size() == 2);
+    if (entries.size() < 2) return;
+    CHECK_WEQ(entries[0].title, L"Band - Song");
+    CHECK_WEQ(entries[1].title, L"Only Title");
 }
 
 void test_xspf_title_without_creator() {
     const auto entries = loadEntries(
         writeTemp(L"t.xspf", xspf("<track><location>C:/a.mp3</location><title>Only Title</title></track>")));
     CHECK(entries.size() == 1);
-    if (!entries.empty()) CHECK_WEQ(entries[0].title, L"Only Title");
+    if (entries.empty()) return;
+    CHECK_WEQ(entries[0].tagTitle, L"Only Title");
+    CHECK(entries[0].artist.empty());
 }
 
 void test_xspf_missing_metadata_gives_defaults() {
@@ -193,8 +212,8 @@ void test_xspf_fields_do_not_leak_between_tracks() {
                           "<track><location>C:/b.mp3</location></track>")));
     CHECK(entries.size() == 2);
     if (entries.size() < 2) return;
-    CHECK_WEQ(entries[0].title, L"A");
-    CHECK(entries[1].title.empty());
+    CHECK_WEQ(entries[0].tagTitle, L"A");
+    CHECK(entries[1].tagTitle.empty());
     CHECK(entries[1].durationSec < 0);
 }
 
@@ -255,13 +274,15 @@ void test_xspf_fixture_file() {
     CHECK(entries.size() == 3);
     if (entries.size() < 3) return;
     CHECK_WEQ(entries[0].path, L"C:\\Music\\Artist\\Album\\01 - So Real (Original Mix).flac");
-    CHECK_WEQ(entries[0].title, L"Artist feat. Someone - So Real");
+    CHECK_WEQ(entries[0].tagTitle, L"So Real");
+    CHECK_WEQ(entries[0].artist, L"Artist feat. Someone");
     CHECK_NEAR(entries[0].durationSec, 284.797);
     CHECK_WEQ(entries[1].path, L"spotify:track:0lnKVyIOkwBarrfX1IlMDY");
     CHECK_WEQ(entries[1].title, L"Warm Digits, The Orielles - Shake The Wheels Off (feat. The Orielles)");
+    CHECK_WEQ(entries[1].imageUrl, L"https://i.scdn.co/image/ab67616d0000b273671058ed247cf9653f404f23");
     CHECK_NEAR(entries[1].durationSec, 245.2);
     CHECK_WEQ(entries[2].path, L"C:\\Music\\Tamaryn\\Terrified.mp3");
-    CHECK_WEQ(entries[2].title, L"Terrified");
+    CHECK_WEQ(entries[2].tagTitle, L"Terrified");
     CHECK(entries[2].durationSec < 0);
 }
 
@@ -290,12 +311,16 @@ void test_m3u_basic() {
     }
 }
 
-void test_m3u_entries_have_no_metadata() {
-    const auto entries = loadEntries(writeTemp(L"b.m3u8", "#EXTM3U\n#EXTINF:10,Title\nC:\\a.mp3\n"));
-    CHECK(entries.size() == 1);
-    if (entries.empty()) return;
+void test_m3u_extinf() {
+    // #EXTINF duration is kept; the title only for streams/Spotify (local files read their tags).
+    const auto entries =
+        loadEntries(writeTemp(L"b.m3u8", "#EXTM3U\n#EXTINF:10,Title\nC:\\a.mp3\n#EXTINF:-1,Radio\nhttp://x.example/s\n"));
+    CHECK(entries.size() == 2);
+    if (entries.size() < 2) return;
     CHECK(entries[0].title.empty());
-    CHECK(entries[0].durationSec < 0);
+    CHECK_NEAR(entries[0].durationSec, 10.0);
+    CHECK_WEQ(entries[1].title, L"Radio");
+    CHECK(entries[1].durationSec < 0);
 }
 
 void test_m3u_spotify_and_url() {
@@ -364,7 +389,8 @@ void test_add_expands_xspf_with_metadata() {
     CHECK(added == 3);
     CHECK(pl.size() == 3);
     if (pl.size() < 3) return;
-    CHECK_WEQ(pl.at(0).title, L"Artist feat. Someone - So Real");
+    CHECK_WEQ(pl.at(0).tagTitle, L"So Real");  // shown once the tag reader fills `title`
+    CHECK_WEQ(pl.at(0).artist, L"Artist feat. Someone");
     CHECK_NEAR(pl.at(0).durationSec, 284.797);
     CHECK_WEQ(pl.at(1).path, L"spotify:track:0lnKVyIOkwBarrfX1IlMDY");
     CHECK_WEQ(pl.at(1).title, L"Warm Digits, The Orielles - Shake The Wheels Off (feat. The Orielles)");
@@ -496,6 +522,7 @@ int wmain(int argc, wchar_t** argv) {
         T(test_xspf_stream_url_untouched),
         T(test_xspf_xml_entities),
         T(test_xspf_metadata),
+        T(test_xspf_stream_gets_artist_title),
         T(test_xspf_title_without_creator),
         T(test_xspf_missing_metadata_gives_defaults),
         T(test_xspf_bad_duration_is_ignored),
@@ -511,7 +538,7 @@ int wmain(int argc, wchar_t** argv) {
         T(test_xspf_loadPlaylistFile_returns_paths_only),
         T(test_extension_is_case_insensitive),
         T(test_m3u_basic),
-        T(test_m3u_entries_have_no_metadata),
+        T(test_m3u_extinf),
         T(test_m3u_spotify_and_url),
         T(test_pls_basic_and_order),
         T(test_missing_file_returns_false),
