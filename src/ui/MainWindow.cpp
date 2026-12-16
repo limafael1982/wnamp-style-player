@@ -4,6 +4,7 @@
 #include "radio/Stations.h"
 #include "ui/LibraryWindow.h"
 #include "ui/SettingsWindow.h"
+#include "ui/MainMenu.h"
 #include "ui/SpotifySearchWindow.h"
 #include "net/SomaFm.h"
 
@@ -188,7 +189,6 @@ bool MainWindow::create(HINSTANCE hinst) {
     spotifyAuth_ = std::make_shared<spotify::Auth>(Settings::configDir() + L"\\spotify.dat");
     // Playback may use a different Client ID than search: a separate login, a separate store.
     spotifyPlaybackAuth_ = std::make_shared<spotify::Auth>(Settings::configDir() + L"\\spotify_playback.dat");
-    radioMenu_->setOnOpenSpotify([this] { openSpotifySearch(); });
     engine_.setNotifyWindow(hwnd_);
     engine_.setVolume(volume_);
     engine_.setBalance(balance_);
@@ -1294,20 +1294,9 @@ void MainWindow::setVolumeUi(float v) {
 }
 
 void MainWindow::showMenu() {
-    enum : UINT { kSettings = 1, kOpen, kLibrary, kRadio, kClipUrl, kPlaylist, kEq, kTop, kExit };
-    HMENU m = CreatePopupMenu();
+    using namespace mainmenu;
+    HMENU m = build(plOn_, eqOn_, alwaysOnTop_);
     if (!m) return;
-    AppendMenuW(m, MF_STRING, kSettings, L"Settings...\tAlt+S");
-    AppendMenuW(m, MF_STRING, kOpen, L"Play file...");
-    AppendMenuW(m, MF_STRING, kLibrary, L"Music library...\tAlt+L");
-    AppendMenuW(m, MF_STRING, kRadio, L"Radio...");
-    AppendMenuW(m, MF_STRING, kClipUrl, L"Play stream URL from clipboard");
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (plOn_ ? MF_CHECKED : 0), kPlaylist, L"Playlist Editor\tAlt+E");
-    AppendMenuW(m, MF_STRING | (eqOn_ ? MF_CHECKED : 0), kEq, L"Equalizer\tAlt+G");
-    AppendMenuW(m, MF_STRING | (alwaysOnTop_ ? MF_CHECKED : 0), kTop, L"Always on top");
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, kExit, L"Exit");
 
     RECT rc;
     GetWindowRect(hwnd_, &rc);
@@ -1321,6 +1310,7 @@ void MainWindow::showMenu() {
         case kOpen:     activate(Ctl::Eject); break;
         case kLibrary:  openLibrary(); break;
         case kRadio:    showRadioMenu(); break;
+        case kSpotify:  openSpotifySearch(); break;
         case kClipUrl: {
             std::wstring url;
             if (OpenClipboard(hwnd_)) {

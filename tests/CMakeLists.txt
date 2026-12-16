@@ -1,4 +1,4 @@
-# Unit tests for the non-UI parts (playlist model + playlist file I/O).
+# Unit tests for the playlist model, playlist file I/O and the main menu's contents (no window is opened).
 # Standalone on purpose: no GStreamer, no miniz, no network. Run with ..\runUT.ps1
 cmake_minimum_required(VERSION 3.20)
 project(wnamp_tests LANGUAGES CXX)
@@ -23,5 +23,16 @@ if(MSVC)
   target_compile_options(wnamp_tests PRIVATE /W4 /utf-8 /permissive- /EHsc)
 endif()
 
+add_executable(main_menu_tests
+  MainMenuTests.cpp
+  ${SRC}/ui/MainMenu.cpp)
+target_include_directories(main_menu_tests PRIVATE ${SRC})
+target_compile_definitions(main_menu_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(main_menu_tests PRIVATE user32)
+if(MSVC)
+  target_compile_options(main_menu_tests PRIVATE /W4 /utf-8 /permissive- /EHsc)
+endif()
+
 enable_testing()
+add_test(NAME main_menu_tests COMMAND main_menu_tests)
 add_test(NAME wnamp_tests COMMAND wnamp_tests "${CMAKE_CURRENT_SOURCE_DIR}/data")
