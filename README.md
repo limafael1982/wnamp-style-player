@@ -16,16 +16,38 @@ references for sprite layout/behavior — no code was copied from either.
 - Loads and renders classic Winamp 2 `.wsz` skins at an integer scale, per-pixel-alpha shaped
   window (via `region.txt`), DPI-aware
 - Plays anything GStreamer can decode (MP3, FLAC, OGG, WAV, AAC, …), with gapless playback
-  between tracks
-- Playlist window: add/remove, save/load `.m3u`/`.m3u8`/`.pls` (load also `.xspf`), multi-select, and drag-and-drop
-  reordering
-- 10-band equalizer window with presets and a response curve
+  between tracks, plus shuffle and repeat
+- Drag and drop files or folders onto the main or playlist window to add them (drop a `.wsz`
+  skin to apply it)
+- Playlist window: add files/folders, remove, select all/none/invert, sort by title, file name
+  or path, randomize or reverse the list, multi-select and drag-and-drop reordering;
+  save/load `.m3u`/`.m3u8`/`.pls`/`.xspf`. Entries are tagged `[Local]`, `[Radio]` or `[Spotify]`
+- 10-band equalizer window with presets (Rock, Pop, Classical, Club, Techno, …) and a response curve
 - Spectrum analyzer and position/volume/balance sliders synced to actual playback
 - Internet radio: built-in stations (Jumbo Radio, Tempo FM), a SomaFM channel browser,
   and any direct stream URL (paste one from the clipboard)
 - Music library: a SQLite database of your music folders with instant search (see below)
-- Skin browser for switching skins without restarting
-- Persistent settings (last skin, volume, EQ, window position) in `%APPDATA%\wnamp`
+- Spotify (Premium): search and play tracks, browse your playlists or public ones (see below)
+- Skin browser for switching skins without restarting; add new `.wsz`/`.zip` skins from it
+- Settings window (**Alt+S**) with Skin, Behavior, Library and Spotify pages
+- Optional system tray icon, *always on top*, and *keep running in the background when the
+  window is closed*
+- Persistent settings (skin, volume, EQ, shuffle/repeat, window positions) in `%APPDATA%\wnamp`
+
+## Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| Z / X / C / V / B | Previous / Play / Pause / Stop / Next |
+| ↑ / ↓ (or mouse wheel) | Volume up / down |
+| ← / → | Seek 5 seconds back / forward |
+| Alt+E | Playlist editor |
+| Alt+G | Equalizer |
+| Alt+L | Music library |
+| Alt+S | Settings |
+
+In the playlist: Enter plays the selected track, Delete removes it, and the arrow keys,
+Home/End and Page Up/Down move the selection.
 
 ## Build
 
@@ -100,14 +122,15 @@ refresh token is stored, encrypted with Windows DPAPI in `%APPDATA%\wnamp\spotif
   engines only through `IEngine`.
 - `src/skin/` — `.wsz` loader (miniz + WIC), `region.txt` parser, sprite rectangles for every
   skin window.
-- `src/ui/` — the layered main window, equalizer, playlist, and skin browser windows.
-- `src/playlist/` — playlist model and `.m3u`/`.m3u8`/`.pls` I/O.
+- `src/ui/` — the layered main window, equalizer, playlist, library, settings, Spotify and skin
+  browser windows.
 - `src/library/` — the music library: `LibraryDb` (SQLite schema, search, queries; no Win32), `Library` (background folder scanner).
 - `src/playlist/` — playlist model and `.m3u`/`.m3u8`/`.pls`/`.xspf` I/O.
 - `src/net/` — a small WinHTTP client and the SomaFM channel-list/stream-resolution code.
 - `src/radio/` — built-in stations (`Stations.h`) and the "Radio..." popup menu (`RadioMenu`).
 - `src/spotify/` — Spotify login (OAuth + PKCE through the browser), track/playlist search and playlist reading.
 - `src/settings/` — persistent settings.
+- `tests/` — unit tests (playlist I/O).
 - `tools/make_default_skin.py` — generates the original default skin shipped in `data/`.
 
 ## License
