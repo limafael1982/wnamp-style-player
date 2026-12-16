@@ -29,6 +29,13 @@ enum MenuId : UINT {
     kMenuRowPlay, kMenuRowRemove,
 };
 
+// Shown in front of each row, only in this window: the entry's title itself is not changed.
+const wchar_t* sourcePrefix(const std::wstring& path) {
+    if (path.rfind(L"spotify:", 0) == 0) return L"[Spotify] ";
+    if (path.find(L"://") != std::wstring::npos) return L"[Radio] ";  // stream URL
+    return L"[Local] ";
+}
+
 int scaleForDpi(UINT dpi) { return std::max(1, static_cast<int>((dpi + 48) / 96)); }
 
 int floorDiv(int a, int b) {
@@ -639,7 +646,7 @@ void PlaylistWindow::drawList() {
             const int idx = scroll_ + r;
             if (idx >= count) break;
             const PlaylistEntry& e = playlist_.at(static_cast<size_t>(idx));
-            const std::wstring label = std::to_wstring(idx + 1) + L". " + e.title;
+            const std::wstring label = std::to_wstring(idx + 1) + L". " + sourcePrefix(e.path) + e.title;
             RECT rc{lx + 2 * S, ly + r * rowH, lx + lw - 2 * S, ly + (r + 1) * rowH};
             SetTextColor(memDC_, idx == playlist_.current() ? st.current : st.normal);
             if (e.durationSec >= 0) {
