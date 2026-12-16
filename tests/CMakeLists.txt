@@ -1,0 +1,27 @@
+# Unit tests for the non-UI parts (playlist model + playlist file I/O).
+# Standalone on purpose: no GStreamer, no miniz, no network. Run with ..\runUT.ps1
+cmake_minimum_required(VERSION 3.20)
+project(wnamp_tests LANGUAGES CXX)
+
+if(NOT WIN32)
+  message(FATAL_ERROR "This project targets native Windows (Win32) only.")
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(SRC ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+
+add_executable(wnamp_tests
+  PlaylistIoTests.cpp
+  ${SRC}/playlist/Playlist.cpp
+  ${SRC}/playlist/PlaylistIo.cpp)
+target_include_directories(wnamp_tests PRIVATE ${SRC})
+target_compile_definitions(wnamp_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(wnamp_tests PRIVATE /W4 /utf-8 /permissive- /EHsc)
+endif()
+
+enable_testing()
+add_test(NAME wnamp_tests COMMAND wnamp_tests "${CMAKE_CURRENT_SOURCE_DIR}/data")

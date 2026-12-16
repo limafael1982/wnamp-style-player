@@ -900,7 +900,7 @@ LRESULT PlaylistWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 collectPath(s, files);
             }
             DragFinish(drop);
-            playlist_.addMany(files);
+            addPathsExpandingPlaylists(playlist_, files);
             invalidate();
             notifyChanged();
             return 0;
