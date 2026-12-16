@@ -13,7 +13,15 @@ bool loadPlaylistEntries(const std::wstring& path, std::vector<PlaylistEntry>& o
 
 bool loadPlaylistFile(const std::wstring& path, std::vector<std::wstring>& outPaths);
 
-// Writes .pls if the extension is .pls, otherwise .m3u8 (UTF-8, with #EXTINF when the
+// File-dialog pattern for the playlist formats above, and a check by extension.
+// Like loadPlaylistFile, but keeps what the file says about each entry (title, artist, album, duration,
+// track number, cover). Local files come back without a title: it is read from their tags.
+bool loadPlaylistEntries(const std::wstring& path, std::vector<PlaylistEntry>& out);
+
+inline constexpr const wchar_t* kPlaylistFilterPatterns = L"*.m3u;*.m3u8;*.pls;*.xspf";
+bool isPlaylistFile(const std::wstring& path);
+
+// Writes .pls or .xspf if the extension says so, otherwise .m3u8 (UTF-8, with #EXTINF when the
 // duration is known). Returns false on I/O failure.
 bool savePlaylistFile(const std::wstring& path, const Playlist& pl);
 

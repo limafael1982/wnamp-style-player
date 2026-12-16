@@ -8,10 +8,14 @@
 #include <vector>
 
 #include <functional>
+#include <map>
+#include <set>
 
 #include "audio/IEngine.h"
 #include "radio/RadioMenu.h"
+#include "library/Library.h"
 #include "playlist/Playlist.h"
+#include "playlist/TagLoader.h"
 #include "settings/Settings.h"
 #include "spotify/SpotifyApi.h"
 #include "spotify/SpotifyAuth.h"
@@ -45,7 +49,7 @@ private:
     enum class Ctl {
         None, Menu, Minimize, Shade, Close,
         Prev, Play, Pause, Stop, Next, Eject,
-        Shuffle, Repeat, Eq, Playlist,
+        Shuffle, Repeat, Eq, Playlist, Library,
         Position, Volume, Balance,
     };
     enum class Kind { Button, Toggle, Slider };
@@ -85,14 +89,22 @@ private:
     double position();   // cached engine queries (refreshed at most every ~100 ms)
     double duration();
     void playIndex(int index);
-    void openPlaylistFile(const std::wstring& path);  // replaces the playlist and plays its first track
-    void startIndex(int index);  // the part of playIndex after the Spotify token (if any) is ready
+    void startIndex(int index);  // opens and plays playlist_[index] right away
+    // Spotify ids that come from other apps can be unplayable in the account's country; the API gives the
+    // playable (relinked) id, as it does for search results. Calls `done` (UI thread) when that is settled.
+    void resolveSpotifyEntry(const std::wstring& uri, std::function<void()> done);
+    // Playlists saved before names were kept have bare spotify: ids; this looks their names up, one at a time.
+    void fillSpotifyNames();
     void doPlay();
     void togglePlaylist();
     void toggleEq();
     void showMenu();
     void showRadioMenu();
     void openSpotifySearch();
+    void initLibrary();
+    void applyLibraryDirs(const std::vector<std::wstring>& dirs);
+    void openLibrary();
+    void addLibrarySongs(const std::vector<std::wstring>& paths);
     void playSpotifyTrack(const spotify::Track& track);
     void playSpotifyTracks(const std::vector<spotify::Track>& tracks);
     // Gets a fresh Spotify access token on a worker thread, hands it to the engine, then calls
@@ -111,9 +123,13 @@ private:
     void drawVis();
     void fillRect(int x, int y, int w, int h, uint32_t argb);
     void requeueNext();
+    std::set<std::wstring> spotifyResolved_;                                    // ids already checked (or from search)
+    std::map<std::wstring, std::vector<std::function<void()>>> spotifyWaiters_;  // lookups in flight
+    unsigned playSerial_ = 0;  // bumps per playIndex so a late Spotify lookup cannot start an old request
     void layoutDocked();
     void onEngineEvent(EngineEvent e);
     void addToPlaylistAndPlay(const std::vector<std::wstring>& paths);
+    void openPlaylistFile(const std::wstring& path);  // replaces the playlist with the file's entries and plays the first
     void updateMarqueeTimer();
     void blit(const Image& img, const Rect& src, int dx, int dy);
     void drawControls();
@@ -149,6 +165,7 @@ private:
     float visBars_[19] = {}, visPeaks_[19] = {}, visPeakVel_[19] = {};
     bool visWasActive_ = false;
     Playlist playlist_;
+    std::unique_ptr<TagLoader> tagLoader_;  // reads "artist - title" for playlist rows
     std::unique_ptr<EqWindow> eqWin_;
     std::unique_ptr<PlaylistWindow> plWin_;
     int queuedIndex_ = -1;   // track handed to the engine for gapless playback
@@ -177,4 +194,6 @@ private:
 
     NOTIFYICONDATAW trayIcon_{};
     bool trayIconActive_ = false;
+
+    std::unique_ptr<library::Library> library_;  // SQLite music library + background scanner
 };

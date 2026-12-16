@@ -8,6 +8,8 @@ struct Track {
     std::wstring uri;  // "spotify:track:<id>", what the audio engine plays
     std::wstring title, artist, album;
     int durationMs = 0;
+    int trackNumber = 0;      // 0 = unknown
+    std::wstring imageUrl;    // album cover (largest size Spotify lists)
 };
 
 struct PlaylistInfo {
@@ -23,6 +25,10 @@ constexpr int kSearchPageSize = 10;
 // On failure returns false with a user-readable `error`.
 bool searchTracks(const std::wstring& accessToken, const std::wstring& query, int offset,
                   std::vector<Track>& out, bool& hasMore, std::wstring& error);
+
+// One track by id, as Spotify lists it for the account's country: if the id was relinked, `out.uri` is the
+// playable replacement. False (with `error`) when the track cannot be played in that country.
+bool trackById(const std::wstring& accessToken, const std::wstring& id, Track& out, std::wstring& error);
 
 // Playlists. `consumed` is how many raw entries the page held (Spotify may return null or
 // unplayable entries that are skipped), so the caller pages with offset += consumed.

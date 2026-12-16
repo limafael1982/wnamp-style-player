@@ -100,6 +100,11 @@ inline constexpr Rect kPlDst{242, 58, 23, 12};
 inline constexpr Rect kPlUp{23, 61, 23, 12}, kPlDown{69, 61, 23, 12};
 inline constexpr Rect kPlOnUp{23, 73, 23, 12}, kPlOnDown{69, 73, 23, 12};
 
+// ---- Library button ----------------------------------------------------------------------
+// No sprite of its own: it is the logo corner at the bottom right of main.bmp (right of the
+// shuffle/repeat buttons), where classic Winamp has its "about" button. Click opens the Library.
+inline constexpr Rect kLibraryDst{246, 88, 24, 24};
+
 // ---- Play-state indicator (playpaus.bmp, 9x9 cells) -- verify ---------------
 inline constexpr Rect kStateDst{26, 28, 9, 9};            // verify
 inline constexpr Rect kStatePlaying{0, 0, 9, 9};          // verify

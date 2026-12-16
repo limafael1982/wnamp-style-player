@@ -2,12 +2,14 @@
 
 #include "playlist/PlaylistIo.h"
 #include "radio/Stations.h"
+#include "ui/LibraryWindow.h"
 #include "ui/SettingsWindow.h"
 #include "ui/SpotifySearchWindow.h"
 #include "net/SomaFm.h"
 
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -21,6 +23,7 @@ namespace {
 constexpr wchar_t kClassName[] = L"WnampStyleMainWindow";
 constexpr UINT kMsgNet = WM_APP + 2;  // lParam: heap std::function<void()>* run on the UI thread
 constexpr UINT kMsgTrayIcon = WM_APP + 3;  // lParam low word: the mouse message over the tray icon
+constexpr UINT kMsgTags = WM_APP + 5;     // TagLoader has results waiting
 constexpr UINT_PTR kTimerId = 1;
 
 constexpr UINT_PTR kRenderTimerId = 2;   // render coalescing cooldown
@@ -81,6 +84,8 @@ const MainWindow::ControlDef* MainWindow::controlTable(size_t& count) {
         {Ctl::Repeat,   Kind::Toggle, kNormal, L"shufrep", kRepeatDst,  kRepeatUp,  kRepeatDown,  kRepeatOnUp,  kRepeatOnDown},
         {Ctl::Eq,       Kind::Toggle, kNormal, L"shufrep", kEqDst,      kEqUp,      kEqDown,      kEqOnUp,      kEqOnDown},
         {Ctl::Playlist, Kind::Toggle, kNormal, L"shufrep", kPlDst,      kPlUp,      kPlDown,      kPlOnUp,      kPlOnDown},
+        // Invisible button over the logo corner (bottom right): opens the music library window.
+        {Ctl::Library,  Kind::Button, kNormal, L"main",    kLibraryDst, none, none, none, none},
         // Sliders (drawn by dedicated functions; sprite columns unused here).
         {Ctl::Position, Kind::Slider, kNormal, L"posbar",  kPosBarDst,  none, none, none, none},
         {Ctl::Volume,   Kind::Slider, kNormal, L"volume",  kVolumeDst,  none, none, none, none},
@@ -151,6 +156,8 @@ bool MainWindow::create(HINSTANCE hinst) {
     resizeWindowAndSurface();
     DragAcceptFiles(hwnd_, TRUE);
     hinst_ = hinst;
+    tagLoader_ = std::make_unique<TagLoader>([h = hwnd_] { PostMessageW(h, kMsgTags, 0, 0); });
+    playlist_.setTagRequest([this](const std::wstring& path) { tagLoader_->request(path); });
     eqWin_ = std::make_unique<EqWindow>(engine_);
     if (eqWin_->create(hinst, hwnd_)) {
         eqWin_->setScale(scale_);
@@ -164,7 +171,7 @@ bool MainWindow::create(HINSTANCE hinst) {
         plWin_->setSupportedExtensions(engine_.supportedExtensions());
         plWin_->setOnClosed([this] { plOn_ = false; layoutDocked(); render(); });
         plWin_->setOnPlayIndex([this](int i) { playIndex(i); });
-        plWin_->setOnChanged([this] { requeueNext(); savePlaylist(); });
+        plWin_->setOnChanged([this] { requeueNext(); savePlaylist(); fillSpotifyNames(); });
         plWin_->setOnPlaylistReplaced([this] { engine_.stop(); queuedIndex_ = -1; render(); });
     } else {
         plWin_.reset();
@@ -400,11 +407,101 @@ void MainWindow::layoutDocked() {
 // Hands the engine the track that follows the current one so it can switch gaplessly.
 void MainWindow::requeueNext() {
     queuedIndex_ = playlist_.current() >= 0 ? playlist_.next(shuffle_, repeat_) : -1;
-    if (queuedIndex_ >= 0) engine_.queueNext(playlist_.at(size_t(queuedIndex_)).path);
-    else engine_.queueNext(std::wstring());
+    if (queuedIndex_ < 0) { engine_.queueNext(std::wstring()); return; }
+    const std::wstring next = playlist_.at(size_t(queuedIndex_)).path;
+    if (next.rfind(L"spotify:", 0) == 0 && !spotifyResolved_.count(next)) {
+        // Gapless needs the playable id. Until it is known nothing is queued; the end of the current track
+        // then falls back to playIndex(queuedIndex_), which resolves it too.
+        engine_.queueNext(std::wstring());
+        resolveSpotifyEntry(next, [this] { requeueNext(); });
+        return;
+    }
+    engine_.queueNext(next);
+}
+
+void MainWindow::fillSpotifyNames() {
+    if (!spotifyAuth_ || !spotifyAuth_->connected()) return;
+    for (size_t i = 0; i < playlist_.size(); ++i) {
+        const PlaylistEntry& entry = playlist_.at(i);
+        if (entry.path.rfind(L"spotify:", 0) != 0 || !entry.tagTitle.empty() || spotifyResolved_.count(entry.path) ||
+            spotifyWaiters_.count(entry.path))
+            continue;
+        resolveSpotifyEntry(entry.path, [this] { fillSpotifyNames(); });
+        return;  // one request at a time: Spotify rate-limits
+    }
+}
+
+void MainWindow::resolveSpotifyEntry(const std::wstring& uri, std::function<void()> done) {
+    if (spotifyResolved_.count(uri) || !spotifyAuth_ || !spotifyAuth_->connected()) {
+        spotifyResolved_.insert(uri);  // nothing to look it up with: use it as it is (and never ask again)
+        if (done) done();
+        return;
+    }
+    auto waiters = spotifyWaiters_.find(uri);
+    if (waiters != spotifyWaiters_.end()) {  // already being looked up
+        waiters->second.push_back(std::move(done));
+        return;
+    }
+    spotifyWaiters_[uri].push_back(std::move(done));
+    auto auth = spotifyAuth_;
+    auto track = std::make_shared<spotify::Track>();
+    auto ok = std::make_shared<bool>(false);
+    const std::wstring id = uri.substr(uri.rfind(L':') + 1);
+    runAsync(
+        [auth, id, track, ok] {
+            std::wstring token, error;
+            if (auth->freshToken(token, error, 120)) *ok = spotify::trackById(token, id, *track, error);
+        },
+        [this, uri, track, ok] {
+            spotifyResolved_.insert(uri);  // also when the lookup failed: play the entry as it is, once
+            if (*ok) {
+                spotifyResolved_.insert(track->uri);
+                const std::wstring title = track->artist.empty() ? track->title : track->artist + L" - " + track->title;
+                for (size_t i = 0; i < playlist_.size(); ++i) {
+                    if (playlist_.at(i).path != uri) continue;
+                    if (track->uri != uri) playlist_.setPath(i, track->uri);
+                    if (playlist_.at(i).tagTitle.empty()) {  // the playlist file had no names for it
+                        playlist_.setMeta(i, track->artist, track->album, track->title, track->trackNumber, track->imageUrl);
+                        playlist_.setDisplayTitle(i, title);
+                    }
+                    if (playlist_.at(i).durationSec < 0 && track->durationMs > 0)
+                        playlist_.setDuration(i, track->durationMs / 1000.0);
+                }
+                if (plWin_) plWin_->refresh();
+                savePlaylist();
+            }
+            auto finished = std::move(spotifyWaiters_[uri]);
+            spotifyWaiters_.erase(uri);
+            for (auto& callback : finished)
+                if (callback) callback();
+        });
 }
 
 void MainWindow::playIndex(int index) {
+    if (index < 0 || size_t(index) >= playlist_.size()) return;
+    const unsigned serial = ++playSerial_;
+    const std::wstring path = playlist_.at(size_t(index)).path;
+    if (path.rfind(L"spotify:", 0) == 0) {
+        // Same steps as playing from search, also for entries saved from an earlier session:
+        // make sure the engine has a fresh token, then settle which id is playable here, then start.
+        playlist_.setCurrent(index);
+        if (plWin_) plWin_->refresh();
+        refreshSpotifyToken(120, [this, index, path, serial](bool ok, const std::wstring& error) {
+            if (serial != playSerial_) return;  // another track was chosen meanwhile
+            if (!ok) {
+                MessageBoxW(hwnd_, error.c_str(), L"Spotify", MB_OK | MB_ICONWARNING);
+                return;
+            }
+            resolveSpotifyEntry(path, [this, index, serial] {
+                if (serial == playSerial_) startIndex(index);
+            });
+        });
+        return;
+    }
+    startIndex(index);
+}
+
+void MainWindow::startIndex(int index) {
     cacheTick_ = 0;
     if (index < 0 || size_t(index) >= playlist_.size()) return;
     playlist_.setCurrent(index);
@@ -460,6 +557,23 @@ void MainWindow::addToPlaylistAndPlay(const std::vector<std::wstring>& paths) {
     if (plWin_) plWin_->refresh();
     savePlaylist();
     if (playlist_.size() > first) playIndex(int(first));
+}
+
+void MainWindow::openPlaylistFile(const std::wstring& path) {
+    std::vector<PlaylistEntry> entries;
+    if (!loadPlaylistEntries(path, entries)) {
+        MessageBoxW(hwnd_, L"Could not read the playlist file.", L"Open", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    engine_.stop();
+    queuedIndex_ = -1;
+    playlist_.clear();
+    playlist_.addEntries(entries);
+    if (plWin_) { plWin_->listReplaced(); plWin_->refresh(); }
+    savePlaylist();
+    fillSpotifyNames();
+    if (!playlist_.empty()) playIndex(0);
+    else render();
 }
 
 void MainWindow::onEngineEvent(EngineEvent e) {
@@ -663,11 +777,9 @@ void MainWindow::activate(Ctl id) {
                 patterns += L'*' + e;
             }
             if (patterns.empty()) patterns = L"*.*";
-            patterns += L';';
-            patterns += playlistFilePatterns();
-            std::wstring filter = L"Audio files and playlists";
+            std::wstring filter = L"Audio and playlist files";
             filter.push_back(L'\0');
-            filter += patterns;
+            filter += patterns + L';' + kPlaylistFilterPatterns;
             filter.push_back(L'\0');
             filter += L"All files";
             filter.push_back(L'\0');
@@ -677,9 +789,10 @@ void MainWindow::activate(Ctl id) {
             ofn.lpstrFile = buf;
             ofn.nMaxFile = MAX_PATH * 2;
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
-            if (!GetOpenFileNameW(&ofn)) return;
-            if (isPlaylistFile(buf)) openPlaylistFile(buf);  // like Winamp: a playlist replaces the list
-            else addToPlaylistAndPlay({std::wstring(buf)});
+            if (GetOpenFileNameW(&ofn)) {
+                if (isPlaylistFile(buf)) openPlaylistFile(buf);  // Open replaces the playlist
+                else addToPlaylistAndPlay({std::wstring(buf)});
+            }
             return;
         }
         case Ctl::Menu:     showMenu(); return;
@@ -706,6 +819,7 @@ void MainWindow::activate(Ctl id) {
         case Ctl::Repeat:   repeat_ = !repeat_; requeueNext(); break;
         case Ctl::Eq:       toggleEq(); return;
         case Ctl::Playlist: togglePlaylist(); return;
+        case Ctl::Library:  openLibrary(); return;
         default: return;    // menu, prev, next, eject, sliders: later steps / handled elsewhere
     }
     render();
@@ -868,6 +982,13 @@ LRESULT MainWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (*fn) (*fn)();
             return 0;
         }
+        case kMsgTags: {
+            bool changed = false;
+            for (const TagLoader::Result& r : tagLoader_->take())
+                changed |= playlist_.applyTags(r.path, r.tags.artist, r.tags.title, r.tags.durationSec, r.tags.album, r.tags.track);
+            if (changed && plWin_) plWin_->refresh();
+            return 0;
+        }
         case WM_APP_ENGINE:
             onEngineEvent(static_cast<EngineEvent>(w));
             render();
@@ -902,6 +1023,7 @@ LRESULT MainWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             DestroyWindow(h);
             return 0;
         case WM_DESTROY:
+            LibraryWindow::close();
             if (trayIconActive_) { Shell_NotifyIconW(NIM_DELETE, &trayIcon_); trayIconActive_ = false; }
             saveSettings();
             KillTimer(h, kVisTimerId);
@@ -964,8 +1086,7 @@ void MainWindow::applySettings() {
     if (radioMenu_) radioMenu_->setStations(d.customStations);
     if (spotifyAuth_) {
         spotifyAuth_->setClientId(d.spotifyClientId);
-        if (!d.spotifyClientId.empty() && spotifyAuth_->loadStored())
-            refreshSpotifyToken(kSpotifyTokenMinLifeSec, {});
+        if (!d.spotifyClientId.empty()) spotifyAuth_->loadStored();
     }
     if (spotifyPlaybackAuth_) {
         // The playback Client ID is registered for its own redirect URI; Strawberry's app, for
@@ -975,11 +1096,16 @@ void MainWindow::applySettings() {
         spotifyPlaybackAuth_->setClientId(d.spotifyPlaybackClientId);
         if (!d.spotifyPlaybackClientId.empty()) spotifyPlaybackAuth_->loadStored();
     }
+    // Only now: asked earlier, the engine would get the search login's token although a playback login exists.
+    if ((spotifyAuth_ && spotifyAuth_->connected()) || (spotifyPlaybackAuth_ && spotifyPlaybackAuth_->connected()))
+        refreshSpotifyToken(kSpotifyTokenMinLifeSec, {});
     updateTrayIcon();
+    initLibrary();
 
-    std::vector<std::wstring> saved;
-    if (loadPlaylistFile(Settings::playlistPath(), saved)) playlist_.addMany(saved);
+    std::vector<PlaylistEntry> saved;
+    if (loadPlaylistEntries(Settings::playlistPath(), saved)) playlist_.addEntries(saved);
     if (plWin_) plWin_->refresh();
+    fillSpotifyNames();
 }
 
 void MainWindow::saveSettings() {
@@ -1064,6 +1190,28 @@ void MainWindow::openSettingsWindow() {
     cb.setShowTrayIcon = [this](bool on) { settings_->data.showTrayIcon = on; updateTrayIcon(); };
     cb.getKeepRunningInBackground = [this] { return settings_->data.keepRunningInBackground; };
     cb.setKeepRunningInBackground = [this](bool on) { settings_->data.keepRunningInBackground = on; };
+    cb.getLibraryDirs = [this] { return settings_->data.libraryDirs; };
+    cb.setLibraryDirs = [this](const std::vector<std::wstring>& dirs) { applyLibraryDirs(dirs); };
+    cb.getLibraryMonitor = [this] { return settings_->data.libraryMonitor; };
+    cb.setLibraryMonitor = [this](bool on) {
+        settings_->data.libraryMonitor = on;
+        if (library_) library_->setMonitoring(on);
+        settings_->save();
+    };
+    cb.getLibraryScanOnStartup = [this] { return settings_->data.libraryScanOnStartup; };
+    cb.setLibraryScanOnStartup = [this](bool on) {
+        settings_->data.libraryScanOnStartup = on;
+        settings_->save();
+    };
+    cb.rescanLibrary = [this](bool full) {
+        if (library_) library_->rescan(full);
+    };
+    cb.getLibraryStatus = [this]() -> std::wstring {
+        if (!library_ || !library_->ok()) return L"The music library is not available.";
+        std::wstring text = std::to_wstring(library_->db().songCount()) + L" songs in the library";
+        if (library_->scanning()) text += L" (scanning... " + std::to_wstring(library_->scannedFiles()) + L" files checked)";
+        return text;
+    };
     cb.getStations = [this] { return settings_->data.customStations; };
     cb.setStations = [this](const std::vector<radio::Station>& stations) {
         settings_->data.customStations = stations;
@@ -1181,11 +1329,12 @@ void MainWindow::setVolumeUi(float v) {
 }
 
 void MainWindow::showMenu() {
-    enum : UINT { kSettings = 1, kOpen, kRadio, kClipUrl, kPlaylist, kEq, kTop, kExit };
+    enum : UINT { kSettings = 1, kOpen, kLibrary, kRadio, kClipUrl, kPlaylist, kEq, kTop, kExit };
     HMENU m = CreatePopupMenu();
     if (!m) return;
     AppendMenuW(m, MF_STRING, kSettings, L"Settings...\tAlt+S");
     AppendMenuW(m, MF_STRING, kOpen, L"Play file...");
+    AppendMenuW(m, MF_STRING, kLibrary, L"Music library...\tAlt+L");
     AppendMenuW(m, MF_STRING, kRadio, L"Radio...");
     AppendMenuW(m, MF_STRING, kClipUrl, L"Play stream URL from clipboard");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -1205,6 +1354,7 @@ void MainWindow::showMenu() {
     switch (cmd) {
         case kSettings: openSettingsWindow(); break;
         case kOpen:     activate(Ctl::Eject); break;
+        case kLibrary:  openLibrary(); break;
         case kRadio:    showRadioMenu(); break;
         case kClipUrl: {
             std::wstring url;
@@ -1328,6 +1478,69 @@ void MainWindow::openSpotifySearch() {
     SpotifySearchWindow::show(hwnd_, hinst_, std::move(cb));
 }
 
+// Opens the library database and starts the background scan of the configured folders.
+void MainWindow::initLibrary() {
+    if (!settings_) return;
+    SettingsData& d = settings_->data;
+    if (!library_)
+        library_ = std::make_unique<library::Library>(Settings::configDir() + L"\\library.db",
+                                                      engine_.supportedExtensions());
+    if (!library_->ok()) return;
+    if (!d.libraryConfigured) {  // first run: start with the Windows Music folder
+        PWSTR music = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Music, 0, nullptr, &music)) && music) {
+            d.libraryDirs.push_back(music);
+            CoTaskMemFree(music);
+        }
+        d.libraryConfigured = true;
+        settings_->save();
+    }
+    library_->setMonitoring(d.libraryMonitor);
+    // "Scan on startup" off: only scan now if the library is still empty (first run).
+    const bool scan = d.libraryScanOnStartup || library_->db().songCount() == 0;
+    library_->setDirectories(d.libraryDirs, scan);  // syncs the database; scans in the background
+}
+
+// The folder list changed (library window or Settings): store it and let the library rescan.
+void MainWindow::applyLibraryDirs(const std::vector<std::wstring>& dirs) {
+    if (settings_) {
+        settings_->data.libraryDirs = dirs;
+        settings_->data.libraryConfigured = true;
+        settings_->save();
+    }
+    if (library_) library_->setDirectories(dirs);
+}
+
+void MainWindow::openLibrary() {
+    if (!library_ || !library_->ok()) {
+        const std::wstring why = library_ ? library_->error() : std::wstring();
+        MessageBoxW(hwnd_, (L"The music library could not be opened.\n" + why).c_str(), L"Library",
+                    MB_OK | MB_ICONWARNING);
+        return;
+    }
+    LibraryWindow::Callbacks cb;
+    cb.addToPlaylist = [this](const std::vector<std::wstring>& paths) { addLibrarySongs(paths); };
+    cb.directoriesChanged = [this](const std::vector<std::wstring>& dirs) { applyLibraryDirs(dirs); };
+    LibraryWindow::Colors colors;  // follows the skin's playlist colours (pledit.txt)
+    if (skin_) {
+        colors.background = skin_->playlistStyle().normalBg;
+        colors.text = skin_->playlistStyle().normal;
+    }
+    LibraryWindow::show(hwnd_, hinst_, *library_, std::move(cb), colors);
+}
+
+// Double-click in the library: append to the playlist, and start playing if nothing is playing.
+void MainWindow::addLibrarySongs(const std::vector<std::wstring>& paths) {
+    if (paths.empty()) return;
+    const bool wasStopped = engine_.state() == EngineState::Stopped;
+    const size_t first = playlist_.size();
+    playlist_.addMany(paths);
+    if (plWin_) plWin_->refresh();
+    savePlaylist();
+    if (wasStopped) playIndex(int(first));
+    else requeueNext();
+}
+
 void MainWindow::playSpotifyTrack(const spotify::Track& track) {
     const std::wstring uri = track.uri;
     const std::wstring title = track.artist.empty() ? track.title : track.artist + L" - " + track.title;
@@ -1338,6 +1551,7 @@ void MainWindow::playSpotifyTrack(const spotify::Track& track) {
             MessageBoxW(hwnd_, error.c_str(), L"Spotify", MB_OK | MB_ICONWARNING);
             return;
         }
+        spotifyResolved_.insert(uri);  // came straight from the API
         playUrl(uri, title);
         const int index = playlist_.current();
         if (index >= 0 && durationSec > 0) {
@@ -1358,7 +1572,9 @@ void MainWindow::playSpotifyTracks(const std::vector<spotify::Track>& tracks) {
         const size_t first = playlist_.size();
         for (const spotify::Track& t : tracks) {
             const std::wstring title = t.artist.empty() ? t.title : t.artist + L" - " + t.title;
+            spotifyResolved_.insert(t.uri);  // came straight from the API
             playlist_.add(t.uri, title);
+            playlist_.setMeta(playlist_.size() - 1, t.artist, t.album, t.title, t.trackNumber, t.imageUrl);
             if (t.durationMs > 0) playlist_.setDuration(playlist_.size() - 1, t.durationMs / 1000.0);
         }
         if (plWin_) plWin_->refresh();
@@ -1373,6 +1589,7 @@ bool MainWindow::onKey(WPARAM vk, bool alt) {
             case 'E': togglePlaylist(); return true;
             case 'G': toggleEq(); return true;
             case 'S': openSettingsWindow(); return true;
+            case 'L': openLibrary(); return true;
             default: return false;
         }
     }

@@ -61,7 +61,13 @@ bool parseTrack(const net::JsonValue& item, Track& track) {
             track.artist += name;
         }
     }
-    if (const net::JsonValue* album = item.find("album")) track.album = fromUtf8(album->getString("name"));
+    track.trackNumber = int(item.getInt("track_number"));
+    if (const net::JsonValue* album = item.find("album")) {
+        track.album = fromUtf8(album->getString("name"));
+        if (const net::JsonValue* images = album->find("images"); images && images->kind == net::JsonValue::Array &&
+                                                                  !images->items.empty())
+            track.imageUrl = fromUtf8(images->items[0].getString("url"));  // Spotify lists the largest first
+    }
     return !track.uri.empty() && !track.title.empty();
 }
 
@@ -127,6 +133,16 @@ bool searchTracks(const std::wstring& accessToken, const std::wstring& query, in
     const long long total = tracks->getInt("total", -1);
     hasMore = total >= 0 ? (offset + int(items->items.size()) < total)
                          : int(items->items.size()) >= kSearchPageSize;
+    return true;
+}
+
+bool trackById(const std::wstring& accessToken, const std::wstring& id, Track& out, std::wstring& error) {
+    const std::wstring url = L"https://api.spotify.com/v1/tracks/" + fromUtf8(urlEncode(toUtf8(id))) +
+                             L"?market=from_token";
+    net::JsonValue root;
+    int status = 0;
+    if (!getJson(accessToken, url, kForbiddenGeneric, root, status, error)) return false;
+    if (!parseTrack(root, out)) { error = L"This track is not available in your country."; return false; }
     return true;
 }
 

@@ -26,6 +26,14 @@ constexpr size_t kPlayAllLimit = 1000;  // "Play all" stops fetching pages here
 
 enum class View { Tracks, Playlists, PlaylistTracks };
 
+const wchar_t* const kTrackColumns[] = {L"Title", L"Artist", L"Album", L"Time"};
+const wchar_t* const kPlaylistColumns[] = {L"Playlist", L"Owner", L"Tracks"};
+
+struct SortState {
+    int column = -1;  // -1 = results stay in the order Spotify returned them
+    bool ascending = true;
+};
+
 struct State {
     HWND hwnd = nullptr;
     HFONT font = nullptr;
@@ -62,6 +70,7 @@ struct State {
     bool plTracksHasMore = false;
     int plTracksOffset = 0;
     bool playAllPending = false;     // "Play all" is fetching the remaining pages
+    SortState sortTracks, sortPlaylists, sortPlTracks;  // set by clicking a column header
     bool busy = false;
     unsigned serial = 0;  // bumps per search so a late answer for an older search is dropped
 };
@@ -214,6 +223,126 @@ void appendPlaylistRows(State& st, size_t firstNew) {
     }
 }
 
+// ---- column sorting -------------------------------------------------------------------------------
+// The vectors (st.tracks, st.playlists, st.plTracks) are what Play/Open/Play all use, so sorting reorders
+// the vector and then rebuilds the rows: row N always stays tracks[N].
+
+int compareText(const std::wstring& a, const std::wstring& b) {
+    const int r = CompareStringW(LOCALE_USER_DEFAULT, NORM_IGNORECASE, a.c_str(), int(a.size()), b.c_str(), int(b.size()));
+    return r - CSTR_EQUAL;  // -1, 0, 1
+}
+
+int compareInt(long long a, long long b) { return a < b ? -1 : (a > b ? 1 : 0); }
+
+void sortTrackVector(std::vector<spotify::Track>& tracks, const SortState& sort) {
+    if (sort.column < 0) return;
+    std::stable_sort(tracks.begin(), tracks.end(), [&](const spotify::Track& a, const spotify::Track& b) {
+        int c = 0;
+        switch (sort.column) {
+            case 0: c = compareText(a.title, b.title); break;
+            case 1: c = compareText(a.artist, b.artist); break;
+            case 2: c = compareText(a.album, b.album); break;
+            default: c = compareInt(a.durationMs, b.durationMs); break;
+        }
+        return sort.ascending ? c < 0 : c > 0;
+    });
+}
+
+void sortPlaylistVector(std::vector<spotify::PlaylistInfo>& playlists, const SortState& sort) {
+    if (sort.column < 0) return;
+    std::stable_sort(playlists.begin(), playlists.end(),
+                     [&](const spotify::PlaylistInfo& a, const spotify::PlaylistInfo& b) {
+                         int c = 0;
+                         switch (sort.column) {
+                             case 0: c = compareText(a.name, b.name); break;
+                             case 1: c = compareText(a.owner, b.owner); break;
+                             default: c = compareInt(a.trackCount, b.trackCount); break;  // unknown (-1) first
+                         }
+                         return sort.ascending ? c < 0 : c > 0;
+                     });
+}
+
+// Marks the sorted column in its header text (the common-controls arrows need a visual-styles manifest).
+void updateColumnTitles(HWND list, const wchar_t* const* names, int count, const SortState& sort) {
+    for (int i = 0; i < count; ++i) {
+        std::wstring text = names[i];
+        if (i == sort.column) text += sort.ascending ? L"  \u25B2" : L"  \u25BC";
+        LVCOLUMNW col{};
+        col.mask = LVCF_TEXT;
+        col.pszText = text.data();
+        ListView_SetColumn(list, i, &col);
+    }
+}
+
+void selectRow(HWND list, int row) {
+    if (row < 0) return;
+    ListView_SetItemState(list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    ListView_EnsureVisible(list, row, FALSE);
+}
+
+// Re-sorts all tracks and rebuilds the rows, keeping the selected track selected.
+void resortTrackRows(HWND list, std::vector<spotify::Track>& tracks, const SortState& sort, size_t selectableCount) {
+    const int sel = ListView_GetNextItem(list, -1, LVNI_SELECTED);
+    std::wstring selectedUri;
+    if (sel >= 0 && size_t(sel) < selectableCount && size_t(sel) < tracks.size()) selectedUri = tracks[size_t(sel)].uri;
+    sortTrackVector(tracks, sort);
+    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+    ListView_DeleteAllItems(list);
+    appendTrackRows(list, tracks, 0);
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    if (!selectedUri.empty())
+        for (size_t i = 0; i < tracks.size(); ++i)
+            if (tracks[i].uri == selectedUri) { selectRow(list, int(i)); break; }
+}
+
+// New rows arrived at the end of `tracks` (firstNew..): append them, or re-sort when a sort is active.
+void addTrackRows(HWND list, std::vector<spotify::Track>& tracks, const SortState& sort, size_t firstNew) {
+    if (sort.column < 0) appendTrackRows(list, tracks, firstNew);
+    else resortTrackRows(list, tracks, sort, firstNew);
+}
+
+void resortPlaylistRows(State& st, size_t selectableCount) {
+    const int sel = ListView_GetNextItem(st.listPl, -1, LVNI_SELECTED);
+    std::wstring selectedId;
+    if (sel >= 0 && size_t(sel) < selectableCount && size_t(sel) < st.playlists.size())
+        selectedId = st.playlists[size_t(sel)].id;
+    sortPlaylistVector(st.playlists, st.sortPlaylists);
+    SendMessageW(st.listPl, WM_SETREDRAW, FALSE, 0);
+    ListView_DeleteAllItems(st.listPl);
+    appendPlaylistRows(st, 0);
+    SendMessageW(st.listPl, WM_SETREDRAW, TRUE, 0);
+    if (!selectedId.empty())
+        for (size_t i = 0; i < st.playlists.size(); ++i)
+            if (st.playlists[i].id == selectedId) { selectRow(st.listPl, int(i)); break; }
+}
+
+void addPlaylistRows(State& st, size_t firstNew) {
+    if (st.sortPlaylists.column < 0) appendPlaylistRows(st, firstNew);
+    else resortPlaylistRows(st, firstNew);
+}
+
+// Click on a column header: first click sorts ascending, clicking the same column again flips it.
+void onColumnClick(State& st, UINT_PTR listId, int column) {
+    SortState* sort = nullptr;
+    if (listId == UINT_PTR(kIdList)) sort = &st.sortTracks;
+    else if (listId == UINT_PTR(kIdListPlTracks)) sort = &st.sortPlTracks;
+    else if (listId == UINT_PTR(kIdListPl)) sort = &st.sortPlaylists;
+    if (!sort) return;
+    if (sort->column == column) sort->ascending = !sort->ascending;
+    else { sort->column = column; sort->ascending = true; }
+
+    if (sort == &st.sortPlaylists) {
+        resortPlaylistRows(st, st.playlists.size());
+        updateColumnTitles(st.listPl, kPlaylistColumns, 3, *sort);
+    } else if (sort == &st.sortTracks) {
+        resortTrackRows(st.list, st.tracks, *sort, st.tracks.size());
+        updateColumnTitles(st.list, kTrackColumns, 4, *sort);
+    } else {
+        resortTrackRows(st.listPlTracks, st.plTracks, *sort, st.plTracks.size());
+        updateColumnTitles(st.listPlTracks, kTrackColumns, 4, *sort);
+    }
+}
+
 void selectFirst(HWND list) {
     ListView_SetItemState(list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
 }
@@ -262,7 +391,7 @@ void runTrackSearch(State& st, bool more) {
             const size_t first = cur->tracks.size();
             cur->tracks.insert(cur->tracks.end(), result.tracks.begin(), result.tracks.end());
             cur->hasMore = result.hasMore;
-            appendTrackRows(cur->list, cur->tracks, first);
+            addTrackRows(cur->list, cur->tracks, cur->sortTracks, first);
             if (cur->tracks.empty()) setStatus(*cur, L"No tracks found.");
             else setStatus(*cur, std::to_wstring(cur->tracks.size()) + L" tracks. Double-click to play.");
             if (!more && !cur->tracks.empty()) selectFirst(cur->list);
@@ -298,7 +427,7 @@ void runPlaylistSearch(State& st, bool more) {
             cur->playlists.insert(cur->playlists.end(), result.playlists.begin(), result.playlists.end());
             cur->plHasMore = result.hasMore;
             cur->plOffset += result.consumed;
-            appendPlaylistRows(*cur, first);
+            addPlaylistRows(*cur, first);
             const wchar_t* what = cur->plQuery.empty() ? L" of your playlists. " : L" playlists found. ";
             if (cur->playlists.empty())
                 setStatus(*cur, cur->plQuery.empty() ? L"You have no playlists." : L"No playlists found.");
@@ -339,7 +468,7 @@ void loadPlaylistTracks(State& st, bool more) {
         cur->plTracks.insert(cur->plTracks.end(), result.tracks.begin(), result.tracks.end());
         cur->plTracksHasMore = result.hasMore;
         cur->plTracksOffset += result.consumed;
-        appendTrackRows(cur->listPlTracks, cur->plTracks, first);
+        addTrackRows(cur->listPlTracks, cur->plTracks, cur->sortPlTracks, first);
         if (first == 0 && !cur->plTracks.empty()) selectFirst(cur->listPlTracks);
         if (cur->plTracks.empty() && !cur->plTracksHasMore)
             setStatus(*cur, L"No playable tracks in this playlist.");
@@ -485,7 +614,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                                            LVS_SHOWSELALWAYS,
                                        0, 0, 10, 10, h, reinterpret_cast<HMENU>(INT_PTR(kIdList)), hi, nullptr);
             ListView_SetExtendedListViewStyle(st->list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-            const wchar_t* titles[] = {L"Title", L"Artist", L"Album", L"Time"};
+            const wchar_t* const* titles = kTrackColumns;
             for (int i = 0; i < 4; ++i) {
                 LVCOLUMNW col{};
                 col.mask = LVCF_TEXT | LVCF_WIDTH;
@@ -508,7 +637,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 }
                 return l;
             };
-            const wchar_t* plTitles[] = {L"Playlist", L"Owner", L"Tracks"};
+            const wchar_t* const* plTitles = kPlaylistColumns;
             st->listPl = makeList(kIdListPl, plTitles, 3, false);
             st->listPlTracks = makeList(kIdListPlTracks, titles, 4, false);
             st->backBtn = CreateWindowExW(0, L"BUTTON", L"< Back", WS_CHILD | WS_TABSTOP, 0, 0, 10, 10, h,
@@ -558,7 +687,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (hdr->idFrom != UINT_PTR(kIdList) && hdr->idFrom != UINT_PTR(kIdListPl) &&
                 hdr->idFrom != UINT_PTR(kIdListPlTracks))
                 break;
-            if (hdr->code == LVN_ITEMCHANGED) updateButtons(*st);
+            if (hdr->code == LVN_COLUMNCLICK)
+                onColumnClick(*st, hdr->idFrom, reinterpret_cast<const NMLISTVIEW*>(l)->iSubItem);
+            else if (hdr->code == LVN_ITEMCHANGED) updateButtons(*st);
             else if (hdr->code == NM_DBLCLK) playSelected(*st);
             else if (hdr->code == LVN_KEYDOWN &&
                      reinterpret_cast<const NMLVKEYDOWN*>(l)->wVKey == VK_RETURN) playSelected(*st);

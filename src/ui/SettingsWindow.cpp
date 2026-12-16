@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "skin/Skin.h"
+#include "ui/FolderPicker.h"
 
 namespace {
 
@@ -31,11 +32,19 @@ constexpr int kIdSpotifyConnect = 42;
 constexpr int kIdSpotifyDisconnect = 43;
 constexpr int kIdSpotifyPlaybackId = 44;
 constexpr int kIdSpotifyPlaybackSecret = 45;
+constexpr int kIdLibList = 50;
+constexpr int kIdLibAdd = 51;
+constexpr int kIdLibRemove = 52;
+constexpr int kIdLibUpdate = 53;
+constexpr int kIdLibFull = 54;
+constexpr int kIdLibMonitor = 55;
+constexpr int kIdLibStartup = 56;
+constexpr UINT_PTR kLibStatusTimer = 1;
 
 // main.bmp is 275px wide; titlebar.bmp's active strip starts at x=27 (see loadSkinPreview).
 constexpr int kSkinMainW = 275;
 
-enum class Page { Skin = 0, Behavior = 1, Radios = 2, Spotify = 3 };
+enum class Page { Skin = 0, Behavior = 1, Radios = 2, Spotify = 3, Library = 4 };
 
 struct State {
     HWND hwnd = nullptr;
@@ -88,6 +97,18 @@ struct State {
     HWND spotifyPlaybackIdEdit = nullptr;
     HWND spotifyPlaybackSecretLabel = nullptr;
     HWND spotifyPlaybackSecretEdit = nullptr;
+
+    // Library page.
+    HWND libLabel = nullptr;
+    HWND libList = nullptr;
+    HWND libAddBtn = nullptr;
+    HWND libRemoveBtn = nullptr;
+    HWND libUpdateBtn = nullptr;
+    HWND libFullBtn = nullptr;
+    HWND libMonitorCheck = nullptr;
+    HWND libStartupCheck = nullptr;
+    HWND libStatus = nullptr;
+    std::vector<std::wstring> libDirs;
 };
 
 std::unique_ptr<State> g_state;
@@ -110,7 +131,8 @@ void applyFont(State& st) {
                    st.spotifyIdLabel, st.spotifyIdEdit, st.spotifyRedirectLabel, st.spotifyRedirectEdit,
                    st.spotifyHelp, st.spotifyConnectBtn, st.spotifyDisconnectBtn, st.spotifyStatus,
                    st.spotifyPlaybackIdLabel, st.spotifyPlaybackIdEdit, st.spotifyPlaybackSecretLabel,
-                   st.spotifyPlaybackSecretEdit})
+                   st.spotifyPlaybackSecretEdit, st.libLabel, st.libList, st.libAddBtn, st.libRemoveBtn,
+                   st.libUpdateBtn, st.libFullBtn, st.libMonitorCheck, st.libStartupCheck, st.libStatus})
         if (h) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(st.font), TRUE);
 }
 
@@ -217,6 +239,31 @@ void refreshSpotifyStatus(State& st) {
     SetWindowTextW(st.spotifyStatus, text.c_str());
 }
 
+void refreshLibraryStatus(State& st) {
+    if (!st.libStatus) return;
+    const std::wstring text = st.callbacks.getLibraryStatus ? st.callbacks.getLibraryStatus() : std::wstring();
+    SetWindowTextW(st.libStatus, text.c_str());
+}
+
+void refreshLibraryList(State& st) {
+    SendMessageW(st.libList, LB_RESETCONTENT, 0, 0);
+    for (const std::wstring& dir : st.libDirs)
+        SendMessageW(st.libList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(dir.c_str()));
+    EnableWindow(st.libRemoveBtn, !st.libDirs.empty());
+    EnableWindow(st.libUpdateBtn, !st.libDirs.empty());
+    EnableWindow(st.libFullBtn, !st.libDirs.empty());
+}
+
+void commitLibraryDirs(State& st) {
+    if (st.callbacks.setLibraryDirs) st.callbacks.setLibraryDirs(st.libDirs);
+    refreshLibraryStatus(st);
+}
+
+bool sameFolder(const std::wstring& a, const std::wstring& b) {
+    return CompareStringOrdinal(a.c_str(), static_cast<int>(a.size()), b.c_str(), static_cast<int>(b.size()), TRUE) ==
+           CSTR_EQUAL;
+}
+
 void loadFromCallbacks(State& st) {
     updateSkinNameLabel(st);
     if (st.spotifyIdEdit) {
@@ -242,11 +289,20 @@ void loadFromCallbacks(State& st) {
     }
     SetWindowTextW(st.stationNameEdit, L"");
     SetWindowTextW(st.stationUrlEdit, L"");
+    if (st.callbacks.getLibraryDirs) st.libDirs = st.callbacks.getLibraryDirs();
+    refreshLibraryList(st);
+    if (st.callbacks.getLibraryMonitor)
+        SendMessageW(st.libMonitorCheck, BM_SETCHECK, st.callbacks.getLibraryMonitor() ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (st.callbacks.getLibraryScanOnStartup)
+        SendMessageW(st.libStartupCheck, BM_SETCHECK,
+                     st.callbacks.getLibraryScanOnStartup() ? BST_CHECKED : BST_UNCHECKED, 0);
+    refreshLibraryStatus(st);
 }
 
 void showPage(State& st, Page page) {
     st.page = page;
-    const int show[4] = {page == Page::Skin, page == Page::Behavior, page == Page::Radios, page == Page::Spotify};
+    const int show[5] = {page == Page::Skin, page == Page::Behavior, page == Page::Radios, page == Page::Spotify,
+                         page == Page::Library};
     for (HWND h : {st.skinLabel, st.skinName, st.skinList, st.skinApplyBtn, st.skinBrowseBtn})
         ShowWindow(h, show[0] ? SW_SHOW : SW_HIDE);
     for (HWND h : {st.trayCheck, st.backgroundCheck}) ShowWindow(h, show[1] ? SW_SHOW : SW_HIDE);
@@ -258,6 +314,10 @@ void showPage(State& st, Page page) {
                    st.spotifyPlaybackIdLabel, st.spotifyPlaybackIdEdit, st.spotifyPlaybackSecretLabel,
                    st.spotifyPlaybackSecretEdit})
         ShowWindow(h, show[3] ? SW_SHOW : SW_HIDE);
+    for (HWND h : {st.libLabel, st.libList, st.libAddBtn, st.libRemoveBtn, st.libUpdateBtn, st.libFullBtn,
+                   st.libMonitorCheck, st.libStartupCheck, st.libStatus})
+        ShowWindow(h, show[4] ? SW_SHOW : SW_HIDE);
+    if (page == Page::Library) refreshLibraryStatus(st);
     InvalidateRect(st.hwnd, nullptr, TRUE);  // the preview panel is custom-painted, not a child window
 }
 
@@ -326,6 +386,15 @@ void drawCategoryIcon(HDC dc, int cx, int cy, int size, Page page, COLORREF colo
             Ellipse(dc, cx + half / 2 - 2 * knobR, cy - knobR, cx + half / 2, cy + knobR);
             break;
         }
+        case Page::Library: {  // a folder
+            RoundRect(dc, cx - half, cy - half / 2, cx + half, cy + half - size / 8, size / 8, size / 8);
+            const POINT tab[4] = {{cx - half, cy - half / 2},
+                                  {cx - half, cy - half + size / 10},
+                                  {cx - half / 5, cy - half + size / 10},
+                                  {cx, cy - half / 2}};
+            Polyline(dc, tab, 4);
+            break;
+        }
         case Page::Spotify: {  // a generic music note (not any service's logo)
             const int headR = std::max(2, size / 6);
             const int stemX = cx + size / 8;
@@ -392,7 +461,7 @@ void buildControls(State& st, HWND h, HINSTANCE hi) {
                                      LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
                                  scaled(st, 10), scaled(st, 10), scaled(st, 128), scaled(st, 410), h,
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSidebar)), hi, nullptr);
-    for (const wchar_t* name : {L"Skin", L"Behavior", L"Radios", L"Spotify"})
+    for (const wchar_t* name : {L"Skin", L"Behavior", L"Radios", L"Spotify", L"Library"})
         SendMessageW(st.sidebar, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
     SendMessageW(st.sidebar, LB_SETCURSEL, 0, 0);
 
@@ -467,6 +536,27 @@ void buildControls(State& st, HWND h, HINSTANCE hi) {
                                          scaled(st, 306), scaled(st, 110), scaled(st, 26));
     st.spotifyStatus = makeStatic(h, hi, L"", pageX, scaled(st, 342), pageW, scaled(st, 36));
 
+    // Library page: the music folders, update buttons and the monitoring options.
+    st.libLabel = makeStatic(h, hi, L"Folders Wnamp searches for songs (including their subfolders):", pageX,
+                             scaled(st, 14), pageW, scaled(st, 18));
+    st.libList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
+                                 WS_CHILD | WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+                                 pageX, scaled(st, 36), pageW, scaled(st, 176), h,
+                                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdLibList)), hi, nullptr);
+    const int libBtnW = scaled(st, 140), libGap = scaled(st, 8);
+    st.libAddBtn = makeButton(h, hi, kIdLibAdd, L"Add folder...", pageX, scaled(st, 222), libBtnW, scaled(st, 26));
+    st.libRemoveBtn = makeButton(h, hi, kIdLibRemove, L"Remove folder", pageX + libBtnW + libGap, scaled(st, 222),
+                                 libBtnW, scaled(st, 26));
+    st.libUpdateBtn = makeButton(h, hi, kIdLibUpdate, L"Update library now", pageX, scaled(st, 258), libBtnW,
+                                 scaled(st, 26));
+    st.libFullBtn = makeButton(h, hi, kIdLibFull, L"Full rescan", pageX + libBtnW + libGap, scaled(st, 258), libBtnW,
+                               scaled(st, 26));
+    st.libMonitorCheck = makeButton(h, hi, kIdLibMonitor, L"Monitor the folders and update the library automatically when files change",
+                                    pageX, scaled(st, 302), pageW, scaled(st, 36), BS_AUTOCHECKBOX | BS_MULTILINE);
+    st.libStartupCheck = makeButton(h, hi, kIdLibStartup, L"Scan the folders when Wnamp starts", pageX,
+                                    scaled(st, 342), pageW, scaled(st, 20), BS_AUTOCHECKBOX);
+    st.libStatus = makeStatic(h, hi, L"", pageX, scaled(st, 374), pageW, scaled(st, 36));
+
     applyFont(st);
     showPage(st, Page::Skin);  // sets the correct WS_VISIBLE state for every control above
 }
@@ -481,8 +571,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             const HINSTANCE hi = reinterpret_cast<const CREATESTRUCTW*>(l)->hInstance;
             buildControls(*st, h, hi);
             loadFromCallbacks(*st);
+            SetTimer(h, kLibStatusTimer, 1000, nullptr);  // keeps the library status line fresh while scanning
             return 0;
         }
+        case WM_TIMER:
+            if (st && w == kLibStatusTimer && st->page == Page::Library) refreshLibraryStatus(*st);
+            return 0;
         case WM_COMMAND: {
             if (!st) break;
             const int id = LOWORD(w), code = HIWORD(w);
@@ -545,6 +639,31 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             } else if (id == kIdSpotifyDisconnect && code == BN_CLICKED) {
                 if (st->callbacks.disconnectSpotify) st->callbacks.disconnectSpotify();
                 refreshSpotifyStatus(*st);
+            } else if (id == kIdLibAdd && code == BN_CLICKED) {
+                const std::wstring dir = pickFolderDialog(h, L"Add a music folder to the library");
+                if (!dir.empty() &&
+                    std::none_of(st->libDirs.begin(), st->libDirs.end(),
+                                 [&](const std::wstring& d) { return sameFolder(d, dir); })) {
+                    st->libDirs.push_back(dir);
+                    refreshLibraryList(*st);
+                    commitLibraryDirs(*st);
+                }
+            } else if (id == kIdLibRemove && code == BN_CLICKED) {
+                const int sel = static_cast<int>(SendMessageW(st->libList, LB_GETCURSEL, 0, 0));
+                if (sel >= 0 && static_cast<size_t>(sel) < st->libDirs.size()) {
+                    st->libDirs.erase(st->libDirs.begin() + sel);
+                    refreshLibraryList(*st);
+                    commitLibraryDirs(*st);
+                }
+            } else if ((id == kIdLibUpdate || id == kIdLibFull) && code == BN_CLICKED) {
+                if (st->callbacks.rescanLibrary) st->callbacks.rescanLibrary(id == kIdLibFull);
+                refreshLibraryStatus(*st);
+            } else if (id == kIdLibMonitor && code == BN_CLICKED) {
+                const bool checked = SendMessageW(st->libMonitorCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                if (st->callbacks.setLibraryMonitor) st->callbacks.setLibraryMonitor(checked);
+            } else if (id == kIdLibStartup && code == BN_CLICKED) {
+                const bool checked = SendMessageW(st->libStartupCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                if (st->callbacks.setLibraryScanOnStartup) st->callbacks.setLibraryScanOnStartup(checked);
             } else if (id == kIdStationList && code == LBN_SELCHANGE) {
                 loadSelectedStation(*st);
             } else if (id == kIdStationAdd && code == BN_CLICKED) {

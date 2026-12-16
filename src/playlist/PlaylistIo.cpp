@@ -1,8 +1,13 @@
 #include "playlist/PlaylistIo.h"
 
 #include <windows.h>
+#ifdef _WIN32
+#include <wincodec.h>
+#include <wrl/client.h>
+#endif
 
 #include <algorithm>
+#include <cstdlib>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
@@ -86,32 +91,73 @@ std::wstring resolveEntry(const std::wstring& entry, const std::filesystem::path
     return (baseDir / entryPath).lexically_normal().wstring();
 }
 
-void parseM3u(const std::wstring& text, const std::filesystem::path& baseDir, std::vector<std::wstring>& out) {
+bool isUrlLike(const std::wstring& text);  // defined with the XSPF helpers below
+
+// Streams and Spotify tracks have no tags to read, so their names come from the playlist file;
+// local files keep getting theirs from the tag reader.
+PlaylistEntry makeEntry(const std::wstring& path, const std::wstring& title, double durationSec) {
+    PlaylistEntry entry;
+    entry.path = path;
+    entry.durationSec = durationSec > 0 ? durationSec : -1;
+    if (isUrlLike(path)) entry.title = title;
+    return entry;
+}
+
+void parseM3u(const std::wstring& text, const std::filesystem::path& baseDir, std::vector<PlaylistEntry>& out) {
+    double pendingDuration = -1;
+    std::wstring pendingTitle;
     for (const auto& line : splitLines(text)) {
-        if (line.empty() || line[0] == L'#') continue;  // #EXTM3U / #EXTINF / comments
-        out.push_back(resolveEntry(line, baseDir));
+        if (line.empty()) continue;
+        if (line[0] == L'#') {
+            if (line.rfind(L"#EXTINF:", 0) == 0) {  // "#EXTINF:<seconds>,<title>"
+                const std::wstring rest = line.substr(8);
+                pendingDuration = std::wcstod(rest.c_str(), nullptr);
+                const size_t comma = rest.find(L',');
+                pendingTitle = comma == std::wstring::npos ? std::wstring() : trim(rest.substr(comma + 1));
+            }
+            continue;  // #EXTM3U and other comments
+        }
+        out.push_back(makeEntry(resolveEntry(line, baseDir), pendingTitle, pendingDuration));
+        pendingDuration = -1;
+        pendingTitle.clear();
     }
 }
 
-void parsePls(const std::wstring& text, const std::filesystem::path& baseDir, std::vector<std::wstring>& out) {
-    std::map<int, std::wstring> filesByIndex;  // ordered by entry number
+struct PlsItem {
+    std::wstring file, title;
+    double length = -1;
+};
+
+// "file12" with prefix "file" -> 12.
+bool plsKey(const std::wstring& key, const std::wstring& prefix, int& number) {
+    if (key.size() <= prefix.size() || key.compare(0, prefix.size(), prefix) != 0) return false;
+    number = 0;
+    for (size_t i = prefix.size(); i < key.size(); ++i) {
+        if (key[i] < L'0' || key[i] > L'9') return false;
+        number = number * 10 + (key[i] - L'0');
+        if (number > 1000000) return false;
+    }
+    return true;
+}
+
+void parsePls(const std::wstring& text, const std::filesystem::path& baseDir, std::vector<PlaylistEntry>& out) {
+    std::map<int, PlsItem> items;  // ordered by entry number
     for (const auto& line : splitLines(text)) {
         const size_t eqPos = line.find(L'=');
         if (eqPos == std::wstring::npos) continue;
         const std::wstring key = lowerW(trim(line.substr(0, eqPos)));
-        if (key.size() <= 4 || key.compare(0, 4, L"file") != 0) continue;
-        int entryNumber = 0;
-        bool validNumber = true;
-        for (size_t i = 4; i < key.size(); ++i) {
-            if (key[i] < L'0' || key[i] > L'9') { validNumber = false; break; }
-            entryNumber = entryNumber * 10 + (key[i] - L'0');
-            if (entryNumber > 1000000) { validNumber = false; break; }
-        }
-        if (!validNumber) continue;
         const std::wstring value = trim(line.substr(eqPos + 1));
-        if (!value.empty()) filesByIndex[entryNumber] = resolveEntry(value, baseDir);
+        int number = 0;
+        if (plsKey(key, L"file", number)) {
+            if (!value.empty()) items[number].file = resolveEntry(value, baseDir);
+        } else if (plsKey(key, L"title", number)) {
+            items[number].title = value;
+        } else if (plsKey(key, L"length", number)) {
+            items[number].length = std::wcstod(value.c_str(), nullptr);
+        }
     }
-    for (auto& entry : filesByIndex) out.push_back(std::move(entry.second));
+    for (auto& item : items)
+        if (!item.second.file.empty()) out.push_back(makeEntry(item.second.file, item.second.title, item.second.length));
 }
 
 
@@ -244,32 +290,267 @@ bool isPls(const std::wstring& path) {
     return lowerW(std::filesystem::path(path).extension().wstring()) == L".pls";
 }
 
+
+bool isXspf(const std::wstring& path) {
+    return lowerW(std::filesystem::path(path).extension().wstring()) == L".xspf";
+}
+
+// ---- XSPF (https://www.xspf.org/spec) ----
+
+std::string xmlEscape(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (unsigned char ch : text) {
+        switch (ch) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&apos;"; break;
+            default:
+                if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') break;  // illegal in XML 1.0
+                out += static_cast<char>(ch);
+        }
+    }
+    return out;
+}
+
+// Same escaping as Qt's QUrl::toPercentEncoding(text, "/ "), which Strawberry uses for XSPF:
+// everything except letters, digits, - . _ ~ and the kept characters "/" and " " is escaped.
+std::string percentEncode(const std::string& utf8) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char ch : utf8) {
+        const bool safe = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+                          ch == '-' || ch == '.' || ch == '_' || ch == '~' || ch == '/' || ch == ' ';
+        if (safe) {
+            out += static_cast<char>(ch);
+        } else {
+            out += '%';
+            out += hex[ch >> 4];
+            out += hex[ch & 15];
+        }
+    }
+    return out;
+}
+
+bool isUrlLike(const std::wstring& text) {
+    return text.find(L"://") != std::wstring::npos || text.rfind(L"spotify:", 0) == 0;
+}
+
+// <location> / <image> text as Strawberry writes it: absolute path with "/" separators (or the URL as
+// is), percent-encoded. That is why "C:\\Music\\a.mp3" ends up as "C%3A/Music/a.mp3".
+std::string entryToLocation(const std::wstring& path) {
+    std::wstring normalized = path;
+    if (!isUrlLike(path)) std::replace(normalized.begin(), normalized.end(), L'\\', L'/');
+    return percentEncode(wideToUtf8(normalized));
+}
+
+// Pixel count of an image, 0 if it can't be decoded (such files are skipped, as Strawberry does).
+long long imagePixels(const std::filesystem::path& file) {
+#ifdef _WIN32
+    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
+        return 0;
+    Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ,
+                                                  WICDecodeMetadataCacheOnDemand, &decoder)))
+        return 0;
+    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+    UINT w = 0, h = 0;
+    if (FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&w, &h))) return 0;
+    return static_cast<long long>(w) * h;
+#else
+    std::error_code ec;
+    return static_cast<long long>(std::filesystem::file_size(file, ec));  // test builds only
+#endif
+}
+
+// Strawberry's cover pick (CollectionWatcher::ArtForSong): the images in the track's own folder; a single
+// one is used as is, otherwise the biggest of those whose name contains "front", else "cover", else all.
+std::wstring findCoverImage(const std::filesystem::path& audioFile, std::map<std::wstring, std::wstring>& cache) {
+    const std::filesystem::path dir = audioFile.parent_path();
+    const std::wstring key = dir.wstring();
+    if (auto it = cache.find(key); it != cache.end()) return it->second;
+
+    static const wchar_t* exts[] = {L".jpg", L".jpeg", L".jp2", L".png", L".gif", L".tiff", L".tif", L".webp"};
+    std::vector<std::filesystem::path> images;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code fileEc;
+        if (!it->is_regular_file(fileEc)) continue;
+        const std::wstring ext = lowerW(it->path().extension().wstring());
+        if (std::any_of(std::begin(exts), std::end(exts), [&](const wchar_t* e) { return ext == e; }))
+            images.push_back(it->path());
+    }
+    std::sort(images.begin(), images.end());
+
+    std::wstring result;
+    if (images.size() == 1) {
+        result = images[0].generic_wstring();
+    } else if (images.size() > 1) {
+        std::vector<std::filesystem::path> filtered;
+        for (const wchar_t* pattern : {L"front", L"cover"}) {
+            for (const auto& image : images)
+                if (lowerW(image.filename().wstring()).find(pattern) != std::wstring::npos) filtered.push_back(image);
+            if (!filtered.empty()) break;
+        }
+        if (filtered.empty()) filtered = images;
+        long long biggest = 0;
+        for (const auto& image : filtered) {
+            const long long pixels = imagePixels(image);
+            if (pixels > biggest) { biggest = pixels; result = image.generic_wstring(); }
+        }
+    }
+    cache[key] = result;
+    return result;
+}
+
+std::string percentDecode(const std::string& text) {
+    std::string out;
+    auto hexVal = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '%' && i + 2 < text.size() && hexVal(text[i + 1]) >= 0 && hexVal(text[i + 2]) >= 0) {
+            out += static_cast<char>(hexVal(text[i + 1]) * 16 + hexVal(text[i + 2]));
+            i += 2;
+        } else {
+            out += text[i];
+        }
+    }
+    return out;
+}
+
+void appendUtf8(std::string& out, unsigned long cp) {
+    if (cp < 0x80) out += static_cast<char>(cp);
+    else if (cp < 0x800) { out += static_cast<char>(0xC0 | (cp >> 6)); out += static_cast<char>(0x80 | (cp & 0x3F)); }
+    else if (cp < 0x10000) {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (cp >> 18));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+}
+
+std::string xmlUnescape(const std::string& text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != '&') { out += text[i]; continue; }
+        const size_t semi = text.find(';', i);
+        if (semi == std::string::npos || semi - i > 10) { out += text[i]; continue; }
+        const std::string name = text.substr(i + 1, semi - i - 1);
+        if (name == "amp") out += '&';
+        else if (name == "lt") out += '<';
+        else if (name == "gt") out += '>';
+        else if (name == "quot") out += '"';
+        else if (name == "apos") out += '\'';
+        else if (name.size() > 1 && name[0] == '#') {
+            const bool isHex = name[1] == 'x' || name[1] == 'X';
+            const unsigned long cp = std::strtoul(name.c_str() + (isHex ? 2 : 1), nullptr, isHex ? 16 : 10);
+            if (cp == 0 || cp > 0x10FFFF) { out += text[i]; continue; }
+            appendUtf8(out, cp);
+        } else { out += text[i]; continue; }
+        i = semi;
+    }
+    return out;
+}
+
+// Text of the first <name>...</name> inside xml[from, to), XML-unescaped and trimmed; empty if missing.
+std::string xmlChild(const std::string& xml, size_t from, size_t to, const char* name) {
+    const std::string open = std::string("<") + name + ">";
+    const size_t openPos = xml.find(open, from);
+    if (openPos == std::string::npos || openPos >= to) return {};
+    const size_t valueStart = openPos + open.size();
+    const size_t closePos = xml.find(std::string("</") + name + ">", valueStart);
+    if (closePos == std::string::npos || closePos > to) return {};
+    std::string value = xmlUnescape(xml.substr(valueStart, closePos - valueStart));
+    const size_t first = value.find_first_not_of(" \t\r\n"), last = value.find_last_not_of(" \t\r\n");
+    return first == std::string::npos ? std::string() : value.substr(first, last - first + 1);
+}
+
+// A <location>/<image> value: file:/// URIs, other URLs, and the scheme-less percent-encoded text that
+// Strawberry writes ("C%3A/Music/a.mp3", "spotify%3Atrack%3A<id>", "https%3A//host/x.jpg").
+std::wstring xspfValueToWide(const std::string& loc) {
+    if (loc.rfind("file://", 0) == 0) {
+        std::string rest = loc.substr(7);  // "/C:/x" (empty host) or "server/share/x" (UNC)
+        if (!rest.empty() && rest[0] != '/') rest = "//" + rest;
+        else if (rest.size() >= 3 && rest[0] == '/' && rest[2] == ':') rest.erase(0, 1);
+        return utf8ToWide(percentDecode(rest));
+    }
+    if (loc.find("://") != std::string::npos || loc.rfind("spotify:", 0) == 0)
+        return utf8ToWide(loc);  // plain URL: leave the encoding alone
+    return utf8ToWide(percentDecode(loc));
+}
+
+// Every <track>: location plus title, creator, album, duration (ms), trackNum and image.
+void parseXspf(const std::string& xml, const std::filesystem::path& baseDir, std::vector<PlaylistEntry>& out) {
+    size_t pos = 0;
+    while ((pos = xml.find("<track", pos)) != std::string::npos) {
+        const size_t after = pos + 6;
+        if (after >= xml.size() || (xml[after] != '>' && xml[after] != ' ' && xml[after] != '\n' &&
+                                    xml[after] != '\r' && xml[after] != '\t')) {
+            pos = after;  // <trackList>, not <track>
+            continue;
+        }
+        size_t end = xml.find("</track>", after);
+        if (end == std::string::npos) end = xml.size();
+        const std::string loc = xmlChild(xml, after, end, "location");
+        const std::wstring wide = loc.empty() ? std::wstring() : xspfValueToWide(loc);
+        if (!wide.empty()) {
+            PlaylistEntry entry;
+            entry.path = resolveEntry(wide, baseDir);
+            entry.tagTitle = utf8ToWide(xmlChild(xml, after, end, "title"));
+            entry.artist = utf8ToWide(xmlChild(xml, after, end, "creator"));
+            entry.album = utf8ToWide(xmlChild(xml, after, end, "album"));
+            const std::string durationMs = xmlChild(xml, after, end, "duration");
+            if (!durationMs.empty()) {
+                const double ms = std::strtod(durationMs.c_str(), nullptr);
+                if (ms > 0) entry.durationSec = ms / 1000.0;
+            }
+            const std::string trackNum = xmlChild(xml, after, end, "trackNum");
+            if (!trackNum.empty()) entry.trackNum = std::max(0, std::atoi(trackNum.c_str()));
+            if (isUrlLike(entry.path)) {
+                if (!entry.tagTitle.empty())
+                    entry.title = entry.artist.empty() ? entry.tagTitle : entry.artist + L" - " + entry.tagTitle;
+                const std::string image = xmlChild(xml, after, end, "image");
+                if (!image.empty()) entry.imageUrl = xspfValueToWide(image);
+            }
+            out.push_back(std::move(entry));
+        }
+        pos = end;
+    }
+}
+
 }  // namespace
 
-bool loadPlaylistEntries(const std::wstring& path, std::vector<PlaylistEntry>& outEntries) {
+bool isPlaylistFile(const std::wstring& path) {
+    const std::wstring ext = lowerW(std::filesystem::path(path).extension().wstring());
+    return ext == L".m3u" || ext == L".m3u8" || ext == L".pls" || ext == L".xspf";
+}
+
+bool loadPlaylistEntries(const std::wstring& path, std::vector<PlaylistEntry>& out) {
     std::string bytes;
     if (!readFile(path, bytes)) return false;
     const std::wstring text = utf8ToWide(bytes);
     const std::filesystem::path baseDir = std::filesystem::path(path).parent_path();
-    if (isXspf(path)) {
-        parseXspf(text, baseDir, outEntries);
-        return true;
-    }
-    std::vector<std::wstring> paths;
-    if (isPls(path)) parsePls(text, baseDir, paths);
-    else parseM3u(text, baseDir, paths);
-    for (auto& p : paths) {
-        PlaylistEntry entry;
-        entry.path = std::move(p);
-        outEntries.push_back(std::move(entry));
-    }
+    if (isPls(path)) parsePls(text, baseDir, out);
+    else if (isXspf(path)) parseXspf(wideToUtf8(text), baseDir, out);
+    else parseM3u(text, baseDir, out);
     return true;
 }
 
 bool loadPlaylistFile(const std::wstring& path, std::vector<std::wstring>& outPaths) {
     std::vector<PlaylistEntry> entries;
     if (!loadPlaylistEntries(path, entries)) return false;
-    for (auto& entry : entries) outPaths.push_back(std::move(entry.path));
+    for (const PlaylistEntry& entry : entries) outPaths.push_back(entry.path);
     return true;
 }
 
@@ -288,13 +569,41 @@ bool savePlaylistFile(const std::wstring& path, const Playlist& playlist) {
                    "\r\n";
         }
         out += "NumberOfEntries=" + std::to_string(count) + "\r\nVersion=2\r\n";
+    } else if (isXspf(path)) {
+        // Same fields and rules as Strawberry's XSPF writer: location, title, creator, album, duration (ms),
+        // trackNum and image; the optional ones are left out when unknown.
+        const std::string name = wideToUtf8(std::filesystem::path(path).stem().wstring());
+        out += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n";
+        out += "<playlist version=\"1\" xmlns=\"http://xspf.org/ns/0/\">\r\n";
+        out += "  <title>" + xmlEscape(name) + "</title>\r\n";
+        out += "  <trackList>\r\n";
+        std::map<std::wstring, std::wstring> coverCache;  // folder -> cover, so a big album is scanned once
+        for (size_t i = 0; i < count; ++i) {
+            const PlaylistEntry& entry = playlist.at(i);
+            out += "    <track>\r\n";
+            out += "      <location>" + xmlEscape(entryToLocation(entry.path)) + "</location>\r\n";
+            const std::wstring& trackTitle = entry.tagTitle.empty() ? entry.title : entry.tagTitle;
+            out += "      <title>" + xmlEscape(wideToUtf8(trackTitle)) + "</title>\r\n";
+            if (!entry.artist.empty()) out += "      <creator>" + xmlEscape(wideToUtf8(entry.artist)) + "</creator>\r\n";
+            if (!entry.album.empty()) out += "      <album>" + xmlEscape(wideToUtf8(entry.album)) + "</album>\r\n";
+            if (entry.durationSec >= 0)  // milliseconds, rounded down like Strawberry
+                out += "      <duration>" + std::to_string(static_cast<long long>(entry.durationSec * 1000.0)) +
+                       "</duration>\r\n";
+            if (entry.trackNum > 0) out += "      <trackNum>" + std::to_string(entry.trackNum) + "</trackNum>\r\n";
+            std::wstring image = entry.imageUrl;
+            if (image.empty() && !isUrlLike(entry.path)) image = findCoverImage(std::filesystem::path(entry.path), coverCache);
+            if (!image.empty()) out += "      <image>" + xmlEscape(entryToLocation(image)) + "</image>\r\n";
+            out += "    </track>\r\n";
+        }
+        out += "  </trackList>\r\n</playlist>\r\n";
     } else {
         out += "#EXTM3U\r\n";
         for (size_t i = 0; i < count; ++i) {
             const PlaylistEntry& entry = playlist.at(i);
-            if (entry.durationSec >= 0)
-                out += "#EXTINF:" + std::to_string(static_cast<long long>(entry.durationSec + 0.5)) + "," +
-                       wideToUtf8(entry.title) + "\r\n";
+            // Always written, with -1 for an unknown length, so streams and Spotify tracks keep their names.
+            out += "#EXTINF:" +
+                   std::to_string(entry.durationSec >= 0 ? static_cast<long long>(entry.durationSec + 0.5) : -1LL) + "," +
+                   wideToUtf8(entry.title) + "\r\n";
             out += wideToUtf8(entry.path) + "\r\n";
         }
     }

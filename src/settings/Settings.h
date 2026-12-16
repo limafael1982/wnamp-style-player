@@ -25,6 +25,13 @@ struct SettingsData {
     float eqBands[10] = {};   // dB, -12..12
     std::wstring lastDir;     // last folder used in file dialogs
 
+    // Folders the music library (Library window) is built from. libraryConfigured turns true once the
+    // list has been stored; until then the first run seeds it with the Windows Music folder.
+    std::vector<std::wstring> libraryDirs;
+    bool libraryConfigured = false;
+    bool libraryMonitor = true;        // watch the folders and update the library when files change
+    bool libraryScanOnStartup = true;  // rescan the folders each time the player starts
+
     bool showTrayIcon = true;
     bool keepRunningInBackground = false;
     // Client ID of the user's own Spotify developer app (not a secret). The login itself is never
