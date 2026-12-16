@@ -82,6 +82,8 @@ add_executable(wnamp WIN32
   src/skin/Sprites.h
   src/ui/MainWindow.h
   src/ui/MainWindow.cpp
+  src/ui/MainMenu.h
+  src/ui/MainMenu.cpp
   src/ui/EqWindow.h
   src/ui/EqWindow.cpp
   src/ui/PlaylistWindow.h
