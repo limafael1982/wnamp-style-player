@@ -6,7 +6,7 @@
 namespace radio {
 
 // Built-in stations. To add one, add a line here — nothing else in the codebase needs
-// to change (RadioMenu lists whatever this returns).
+// to change (they seed the user's editable list).
 inline const std::vector<Station>& builtinStations() {
     static const std::vector<Station> kStations = {
         {L"Jumbo Radio", L"https://backend.airplays.fm/api/v1/radio_stations/17/stream_proxy"},

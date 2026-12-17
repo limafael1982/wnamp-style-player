@@ -12,7 +12,6 @@
 #include <set>
 
 #include "audio/IEngine.h"
-#include "radio/RadioMenu.h"
 #include "library/Library.h"
 #include "playlist/Playlist.h"
 #include "playlist/TagLoader.h"
@@ -99,7 +98,7 @@ private:
     void togglePlaylist();
     void toggleEq();
     void showMenu();
-    void showRadioMenu();
+    void openRadio();
     void openSpotifySearch();
     void initLibrary();
     void applyLibraryDirs(const std::vector<std::wstring>& dirs);
@@ -107,6 +106,8 @@ private:
     void addLibrarySongs(const std::vector<std::wstring>& paths);
     void playSpotifyTrack(const spotify::Track& track);
     void playSpotifyTracks(const std::vector<spotify::Track>& tracks);
+    void appendSpotifyTrack(const spotify::Track& track);  // starts it only if nothing is playing
+    void addSpotifyEntry(const spotify::Track& track);     // playlist entry only: no refresh, save or playback
     // Gets a fresh Spotify access token on a worker thread, hands it to the engine, then calls
     // `done` on the UI thread (ok=false: `error` says why). `done` may be empty.
     void refreshSpotifyToken(int minRemainingSec, std::function<void(bool ok, const std::wstring& error)> done);
@@ -115,6 +116,8 @@ private:
     void showTrayContextMenu();
     void runAsync(std::function<void()> work, std::function<void()> done);
     void playUrl(const std::wstring& url, const std::wstring& title);
+    void appendUrl(const std::wstring& url, const std::wstring& title);  // starts it only if nothing is playing
+    void finishAppend(size_t index);  // shows and saves the new entry; starts it if nothing is playing
     void setVolumeUi(float v);
     bool onKey(WPARAM vk, bool alt);
     void savePlaylist();
@@ -126,6 +129,7 @@ private:
     std::set<std::wstring> spotifyResolved_;                                    // ids already checked (or from search)
     std::map<std::wstring, std::vector<std::function<void()>>> spotifyWaiters_;  // lookups in flight
     unsigned playSerial_ = 0;  // bumps per playIndex so a late Spotify lookup cannot start an old request
+    bool startPending_ = false;  // playIndex is waiting for Spotify; the engine still says Stopped
     void layoutDocked();
     void onEngineEvent(EngineEvent e);
     void addToPlaylistAndPlay(const std::vector<std::wstring>& paths);
@@ -139,7 +143,6 @@ private:
     void drawTime();
     void drawStateIndicator();
 
-    std::unique_ptr<RadioMenu> radioMenu_;
     std::shared_ptr<spotify::Auth> spotifyAuth_;  // shared: worker threads keep it alive past this window
     // Used only for the token handed to spotifyaudiosrc; falls back to spotifyAuth_ when unset.
     std::shared_ptr<spotify::Auth> spotifyPlaybackAuth_;

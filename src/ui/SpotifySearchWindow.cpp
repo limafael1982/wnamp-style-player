@@ -22,6 +22,7 @@ constexpr int kIdListPlTracks = 8;  // tracks of the opened playlist
 constexpr int kIdTab = 9;
 constexpr int kIdBackBtn = 10;
 constexpr int kIdPlayAllBtn = 11;
+constexpr int kIdAppendBtn = 12;
 constexpr size_t kPlayAllLimit = 1000;  // "Play all" stops fetching pages here
 
 enum class View { Tracks, Playlists, PlaylistTracks };
@@ -51,6 +52,7 @@ struct State {
     HWND listPlTracks = nullptr;  // Playlists tab: tracks of the opened playlist
     HWND backBtn = nullptr;
     HWND playAllBtn = nullptr;
+    HWND appendBtn = nullptr;  // track views only
     WNDPROC oldEditProc = nullptr;
 
     std::vector<spotify::Track> tracks;
@@ -114,7 +116,9 @@ void updateButtons(State& st) {
     const View view = currentView(st);
     EnableWindow(st.searchBtn, !st.busy);
     EnableWindow(st.moreBtn, !st.busy && viewHasMore(st));
-    EnableWindow(st.playBtn, ListView_GetNextItem(activeList(st), -1, LVNI_SELECTED) >= 0);
+    const bool selected = ListView_GetNextItem(activeList(st), -1, LVNI_SELECTED) >= 0;
+    EnableWindow(st.playBtn, selected);
+    EnableWindow(st.appendBtn, selected && view != View::Playlists);
     EnableWindow(st.playAllBtn, !st.busy && !st.plTracks.empty());
     EnableWindow(st.backBtn, TRUE);
     SetWindowTextW(st.playBtn, view == View::Playlists ? L"Open" : L"Play");
@@ -138,12 +142,17 @@ void layout(State& st) {
     const int listH = std::max(scaled(st, 40), bottomY - m - listY);
     for (HWND l : {st.list, st.listPl, st.listPlTracks}) MoveWindow(l, m, listY, w - 2 * m, listH, TRUE);
 
-    // Bottom row, right to left: Play/Open, [Play all], More results. Back sits on the left.
+    // Bottom row, right to left: Play/Open, [Play all], [Append to playlist], More results. Back sits on the left.
     int x = w - m - btnW;
     MoveWindow(st.playBtn, x, bottomY, btnW, rowH, TRUE);
     if (view == View::PlaylistTracks) {
         x -= m + btnW;
         MoveWindow(st.playAllBtn, x, bottomY, btnW, rowH, TRUE);
+    }
+    if (view != View::Playlists) {
+        const int appendW = scaled(st, 130);
+        x -= m + appendW;
+        MoveWindow(st.appendBtn, x, bottomY, appendW, rowH, TRUE);
     }
     x -= m + btnW;
     MoveWindow(st.moreBtn, x, bottomY, btnW, rowH, TRUE);
@@ -177,6 +186,7 @@ void updateVisibility(State& st) {
     ShowWindow(st.listPlTracks, view == View::PlaylistTracks ? SW_SHOW : SW_HIDE);
     ShowWindow(st.backBtn, view == View::PlaylistTracks ? SW_SHOW : SW_HIDE);
     ShowWindow(st.playAllBtn, view == View::PlaylistTracks ? SW_SHOW : SW_HIDE);
+    ShowWindow(st.appendBtn, view != View::Playlists ? SW_SHOW : SW_HIDE);
     SendMessageW(st.queryEdit, EM_SETCUEBANNER, TRUE,
                  reinterpret_cast<LPARAM>(st.tabIndex == 0 ? L"Search Spotify tracks"
                                                            : L"Search public playlists (empty = your playlists)"));
@@ -190,7 +200,7 @@ void applyFont(State& st) {
                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                           L"Segoe UI");
     for (HWND h : {st.queryEdit, st.searchBtn, st.list, st.moreBtn, st.playBtn, st.status, st.tab, st.listPl,
-                   st.listPlTracks, st.backBtn, st.playAllBtn})
+                   st.listPlTracks, st.backBtn, st.playAllBtn, st.appendBtn})
         if (h) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(st.font), TRUE);
 }
 
@@ -538,13 +548,26 @@ void runSearch(State& st, bool more) {
     }
 }
 
-void playSelected(State& st) {
+// The selected track of the current view; nullptr if there is none (or the view lists playlists).
+const spotify::Track* selectedTrack(const State& st) {
     const View view = currentView(st);
-    if (view == View::Playlists) { openSelectedPlaylist(st); return; }
+    if (view == View::Playlists) return nullptr;
     const std::vector<spotify::Track>& tracks = view == View::Tracks ? st.tracks : st.plTracks;
     const int sel = ListView_GetNextItem(activeList(st), -1, LVNI_SELECTED);
-    if (sel < 0 || size_t(sel) >= tracks.size() || !st.callbacks.play) return;
-    st.callbacks.play(tracks[size_t(sel)]);
+    return sel >= 0 && size_t(sel) < tracks.size() ? &tracks[size_t(sel)] : nullptr;
+}
+
+void playSelected(State& st) {
+    if (currentView(st) == View::Playlists) { openSelectedPlaylist(st); return; }
+    const spotify::Track* track = selectedTrack(st);
+    if (track && st.callbacks.play) st.callbacks.play(*track);
+}
+
+void appendSelected(State& st) {
+    const spotify::Track* track = selectedTrack(st);
+    if (!track || !st.callbacks.append) return;
+    st.callbacks.append(*track);
+    setStatus(st, L"Added: " + track->title);
 }
 
 void switchTab(State& st, int index) {
@@ -646,6 +669,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                                              reinterpret_cast<HMENU>(INT_PTR(kIdPlayAllBtn)), hi, nullptr);
             st->moreBtn = CreateWindowExW(0, L"BUTTON", L"More results", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED,
                                           0, 0, 10, 10, h, reinterpret_cast<HMENU>(INT_PTR(kIdMoreBtn)), hi, nullptr);
+            st->appendBtn = CreateWindowExW(0, L"BUTTON", L"Append to playlist",
+                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED, 0, 0, 10, 10, h,
+                                            reinterpret_cast<HMENU>(INT_PTR(kIdAppendBtn)), hi, nullptr);
             st->playBtn = CreateWindowExW(0, L"BUTTON", L"Play", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED, 0, 0,
                                           10, 10, h, reinterpret_cast<HMENU>(INT_PTR(kIdPlayBtn)), hi, nullptr);
             st->status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS, 0, 0, 10, 10, h,
@@ -662,7 +688,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_GETMINMAXINFO: {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(l);
             const UINT dpi = st ? st->dpi : 96;
-            mmi->ptMinTrackSize.x = MulDiv(520, int(dpi), 96);
+            mmi->ptMinTrackSize.x = MulDiv(640, int(dpi), 96);
             mmi->ptMinTrackSize.y = MulDiv(300, int(dpi), 96);
             return 0;
         }
@@ -674,6 +700,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             else if (id == kIdPlayBtn && code == BN_CLICKED) playSelected(*st);
             else if (id == kIdBackBtn && code == BN_CLICKED) closePlaylist(*st);
             else if (id == kIdPlayAllBtn && code == BN_CLICKED) playAllOpen(*st);
+            else if (id == kIdAppendBtn && code == BN_CLICKED) appendSelected(*st);
             return 0;
         }
         case WM_NOTIFY: {
@@ -750,7 +777,7 @@ void SpotifySearchWindow::show(HWND owner, HINSTANCE hinst, Callbacks callbacks)
 
     const UINT dpi = owner ? GetDpiForWindow(owner) : GetDpiForSystem();
     const DWORD style = WS_OVERLAPPEDWINDOW;
-    RECT rc{0, 0, MulDiv(680, int(dpi), 96), MulDiv(440, int(dpi), 96)};
+    RECT rc{0, 0, MulDiv(780, int(dpi), 96), MulDiv(440, int(dpi), 96)};
     AdjustWindowRectExForDpi(&rc, style, FALSE, 0, dpi);
 
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT;

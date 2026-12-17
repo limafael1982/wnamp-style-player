@@ -104,14 +104,14 @@ add_executable(wnamp WIN32
   src/net/SomaFm.cpp
   src/radio/Station.h
   src/radio/Stations.h
-  src/radio/RadioMenu.h
-  src/radio/RadioMenu.cpp
   src/net/Json.h
   src/spotify/Text.h
   src/spotify/SpotifyAuth.h
   src/spotify/SpotifyAuth.cpp
   src/spotify/SpotifyApi.h
   src/spotify/SpotifyApi.cpp
+  src/ui/RadioWindow.h
+  src/ui/RadioWindow.cpp
   src/ui/SpotifySearchWindow.h
   src/ui/SpotifySearchWindow.cpp
   src/library/Utf.h

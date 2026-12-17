@@ -13,7 +13,7 @@
 // the same immediate-effect style as the rest of the app's secondary windows
 // (EqWindow, PlaylistWindow).
 //
-// Like RadioMenu, this class depends only on the abstractions it's given, not on
+// Like RadioWindow, this class depends only on the abstractions it's given, not on
 // MainWindow directly, so it knows nothing about playback, playlists, or Settings'
 // on-disk format.
 class SettingsWindow {
