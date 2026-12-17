@@ -157,6 +157,7 @@ public:
     }
 
     void updateInfoFor(const std::wstring& path) override {
+        remote_ = isRemote(path);  // as in open(): a radio reached gaplessly must show its live song titles too
         if (gchar* uri = uriFromPath(path)) { discover(uri, path); g_free(uri); }
     }
 

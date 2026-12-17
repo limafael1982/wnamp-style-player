@@ -549,7 +549,10 @@ void MainWindow::onEngineEvent(EngineEvent e) {
                 const int i = queuedIndex_;
                 playlist_.setCurrent(i);
                 engine_.updateInfoFor(playlist_.at(size_t(i)).path);
-                            if (trackInfo_.durationSec > 0) playlist_.setDuration(size_t(i), trackInfo_.durationSec);
+                // Not left to a later StreamTags event: a Spotify track may never send one, which would keep
+                // the previous song on display (and give its length to this entry).
+                refreshTrackInfo();
+                if (trackInfo_.durationSec > 0) playlist_.setDuration(size_t(i), trackInfo_.durationSec);
                 requeueNext();
                 if (plWin_) plWin_->refresh();
             }
