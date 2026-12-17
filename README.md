@@ -24,7 +24,8 @@ references for sprite layout/behavior — no code was copied from either.
   save/load `.m3u`/`.m3u8`/`.pls`/`.xspf`. Entries are tagged `[Local]`, `[Radio]` or `[Spotify]`
 - 10-band equalizer window with presets (Rock, Pop, Classical, Club, Techno, …) and a response curve
 - Spectrum analyzer and position/volume/balance sliders synced to actual playback
-- Internet radio: built-in stations (Jumbo Radio, Tempo FM), a SomaFM channel browser,
+- Internet radio: a window with your stations (Jumbo Radio and Tempo FM to start with) and the SomaFM
+  channels, each with *Play now* and *Append to playlist* (starts only if nothing is playing),
   and any direct stream URL (paste one from the clipboard)
 - Music library: a SQLite database of your music folders with instant search (see below)
 - Spotify (Premium): search and play tracks, browse your playlists or public ones (see below)
@@ -101,8 +102,9 @@ blocked, unzip an amalgamation from <https://www.sqlite.org/download.html> and c
 
 ## Spotify (Premium)
 
-Radio menu > **Spotify...** opens a window with two tabs: **Tracks** (search, double-click to play) and
+Main menu > **Spotify...** opens a window with two tabs: **Tracks** (search, double-click to play) and
 **Playlists** (your own playlists, or a public playlist search; open one to play a track or *Play all*).
+*Append to playlist* adds the selected track without interrupting playback; it starts only if nothing is playing.
 Playlists need the `playlist-read-private` permission, so reconnect in Settings > Spotify once after updating.
 Playback uses the `spotifyaudiosrc` element from gst-plugins-rs, so your GStreamer runtime must
 include `gstspotify.dll` (the Strawberry MSVC build does). One-time setup:
@@ -122,12 +124,12 @@ refresh token is stored, encrypted with Windows DPAPI in `%APPDATA%\wnamp\spotif
   engines only through `IEngine`.
 - `src/skin/` — `.wsz` loader (miniz + WIC), `region.txt` parser, sprite rectangles for every
   skin window.
-- `src/ui/` — the layered main window, equalizer, playlist, library, settings, Spotify and skin
+- `src/ui/` — the layered main window, equalizer, playlist, library, settings, radio, Spotify and skin
   browser windows.
 - `src/library/` — the music library: `LibraryDb` (SQLite schema, search, queries; no Win32), `Library` (background folder scanner).
 - `src/playlist/` — playlist model and `.m3u`/`.m3u8`/`.pls`/`.xspf` I/O.
 - `src/net/` — a small WinHTTP client and the SomaFM channel-list/stream-resolution code.
-- `src/radio/` — built-in stations (`Stations.h`) and the "Radio..." popup menu (`RadioMenu`).
+- `src/radio/` — the radio station type and the built-in stations (`Stations.h`).
 - `src/spotify/` — Spotify login (OAuth + PKCE through the browser), track/playlist search and playlist reading.
 - `src/settings/` — persistent settings.
 - `tests/` — unit tests (playlist I/O).

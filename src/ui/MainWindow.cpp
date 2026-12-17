@@ -5,6 +5,7 @@
 #include "ui/LibraryWindow.h"
 #include "ui/SettingsWindow.h"
 #include "ui/MainMenu.h"
+#include "ui/RadioWindow.h"
 #include "ui/SpotifySearchWindow.h"
 #include "net/SomaFm.h"
 
@@ -177,15 +178,6 @@ bool MainWindow::create(HINSTANCE hinst) {
     } else {
         plWin_.reset();
     }
-    radioMenu_ = std::make_unique<RadioMenu>(
-        [this](std::function<void()> work, std::function<void()> done) { runAsync(std::move(work), std::move(done)); },
-        [this](const std::wstring& url, const std::wstring& title) { playUrl(url, title); },
-        [this](HWND owner, int& x, int& y) {
-            RECT rc;
-            GetWindowRect(owner, &rc);
-            x = rc.left + 6 * scale_;
-            y = rc.top + 12 * scale_;
-        });
     spotifyAuth_ = std::make_shared<spotify::Auth>(Settings::configDir() + L"\\spotify.dat");
     // Playback may use a different Client ID than search: a separate login, a separate store.
     spotifyPlaybackAuth_ = std::make_shared<spotify::Auth>(Settings::configDir() + L"\\spotify_playback.dat");
@@ -486,9 +478,11 @@ void MainWindow::playIndex(int index) {
         // make sure the engine has a fresh token, then settle which id is playable here, then start.
         playlist_.setCurrent(index);
         if (plWin_) plWin_->refresh();
+        startPending_ = true;
         refreshSpotifyToken(120, [this, index, path, serial](bool ok, const std::wstring& error) {
             if (serial != playSerial_) return;  // another track was chosen meanwhile
             if (!ok) {
+                startPending_ = false;
                 MessageBoxW(hwnd_, error.c_str(), L"Spotify", MB_OK | MB_ICONWARNING);
                 return;
             }
@@ -502,6 +496,7 @@ void MainWindow::playIndex(int index) {
 }
 
 void MainWindow::startIndex(int index) {
+    startPending_ = false;
     cacheTick_ = 0;
     if (index < 0 || size_t(index) >= playlist_.size()) return;
     playlist_.setCurrent(index);
@@ -1051,7 +1046,6 @@ void MainWindow::applySettings() {
     if (eqWin_) eqWin_->setState(d.eqBands, d.eqPreamp, d.eqEnabled);
     startEqVisible_ = d.eqVisible;
     startPlVisible_ = d.plVisible;
-    if (radioMenu_) radioMenu_->setStations(d.customStations);
     if (spotifyAuth_) {
         spotifyAuth_->setClientId(d.spotifyClientId);
         if (!d.spotifyClientId.empty()) spotifyAuth_->loadStored();
@@ -1183,7 +1177,7 @@ void MainWindow::openSettingsWindow() {
     cb.getStations = [this] { return settings_->data.customStations; };
     cb.setStations = [this](const std::vector<radio::Station>& stations) {
         settings_->data.customStations = stations;
-        if (radioMenu_) radioMenu_->setStations(stations);
+        RadioWindow::setStations(stations);
     };
     cb.getSpotifyClientId = [this] { return settings_->data.spotifyClientId; };
     cb.setSpotifyClientId = [this](const std::wstring& id) {
@@ -1312,7 +1306,7 @@ void MainWindow::showMenu() {
         case kSettings: openSettingsWindow(); break;
         case kOpen:     activate(Ctl::Eject); break;
         case kLibrary:  openLibrary(); break;
-        case kRadio:    showRadioMenu(); break;
+        case kRadio:    openRadio(); break;
         case kSpotify:  openSpotifySearch(); break;
         case kClipUrl: {
             std::wstring url;
@@ -1362,8 +1356,29 @@ void MainWindow::playUrl(const std::wstring& url, const std::wstring& title) {
     playIndex(int(idx));
 }
 
-void MainWindow::showRadioMenu() {
-    radioMenu_->show(hwnd_);
+void MainWindow::appendUrl(const std::wstring& url, const std::wstring& title) {
+    playlist_.add(url, title);
+    finishAppend(playlist_.size() - 1);
+}
+
+// "Append to playlist": never interrupts. A start that is still waiting for Spotify counts as playing, so
+// appending several tracks in a row to a stopped player starts the first one, not the last.
+void MainWindow::finishAppend(size_t index) {
+    if (plWin_) plWin_->refresh();
+    savePlaylist();
+    if (engine_.state() == EngineState::Stopped && !startPending_) playIndex(int(index));
+    else requeueNext();  // it may be the one that follows the current track
+}
+
+void MainWindow::openRadio() {
+    RadioWindow::Callbacks cb;
+    cb.runAsync = [this](std::function<void()> work, std::function<void()> done) {
+        runAsync(std::move(work), std::move(done));
+    };
+    cb.play = [this](const std::wstring& url, const std::wstring& title) { playUrl(url, title); };
+    cb.append = [this](const std::wstring& url, const std::wstring& title) { appendUrl(url, title); };
+    RadioWindow::show(hwnd_, hinst_, settings_ ? settings_->data.customStations : radio::builtinStations(),
+                      std::move(cb));
 }
 
 void MainWindow::refreshSpotifyToken(int minRemainingSec,
@@ -1405,6 +1420,7 @@ void MainWindow::openSpotifySearch() {
             [result, done = std::move(done)] { done(std::move(*result)); });
     };
     cb.play = [this](const spotify::Track& track) { playSpotifyTrack(track); };
+    cb.append = [this](const spotify::Track& track) { appendSpotifyTrack(track); };
     cb.playlists = [this, auth = spotifyAuth_](const std::wstring& query, int offset,
                                                SpotifySearchWindow::PlaylistsDone done) {
         auto result = std::make_shared<SpotifySearchWindow::PlaylistsResult>();
@@ -1519,6 +1535,19 @@ void MainWindow::playSpotifyTrack(const spotify::Track& track) {
     });
 }
 
+void MainWindow::addSpotifyEntry(const spotify::Track& t) {
+    const std::wstring title = t.artist.empty() ? t.title : t.artist + L" - " + t.title;
+    spotifyResolved_.insert(t.uri);  // came straight from the API
+    playlist_.add(t.uri, title);
+    playlist_.setMeta(playlist_.size() - 1, t.artist, t.album, t.title, t.trackNumber, t.imageUrl);
+    if (t.durationMs > 0) playlist_.setDuration(playlist_.size() - 1, t.durationMs / 1000.0);
+}
+
+void MainWindow::appendSpotifyTrack(const spotify::Track& track) {
+    addSpotifyEntry(track);
+    finishAppend(playlist_.size() - 1);
+}
+
 // Appends the tracks to the playlist and starts the first one.
 void MainWindow::playSpotifyTracks(const std::vector<spotify::Track>& tracks) {
     if (tracks.empty()) return;
@@ -1528,13 +1557,7 @@ void MainWindow::playSpotifyTracks(const std::vector<spotify::Track>& tracks) {
             return;
         }
         const size_t first = playlist_.size();
-        for (const spotify::Track& t : tracks) {
-            const std::wstring title = t.artist.empty() ? t.title : t.artist + L" - " + t.title;
-            spotifyResolved_.insert(t.uri);  // came straight from the API
-            playlist_.add(t.uri, title);
-            playlist_.setMeta(playlist_.size() - 1, t.artist, t.album, t.title, t.trackNumber, t.imageUrl);
-            if (t.durationMs > 0) playlist_.setDuration(playlist_.size() - 1, t.durationMs / 1000.0);
-        }
+        for (const spotify::Track& t : tracks) addSpotifyEntry(t);
         if (plWin_) plWin_->refresh();
         savePlaylist();
         playIndex(int(first));
