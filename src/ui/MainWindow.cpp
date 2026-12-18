@@ -200,6 +200,20 @@ void MainWindow::show() {
     render();
 }
 
+// The Library window's colours follow the skin's playlist colours (pledit.txt).
+static LibraryWindow::Colors libraryColors(const Skin* skin) {
+    LibraryWindow::Colors colors;
+    if (skin) {
+        const PlaylistStyle& style = skin->playlistStyle();
+        colors.background = style.normalBg;
+        colors.text = style.normal;
+        colors.selectedBg = style.selectedBg;
+        colors.current = style.current;
+        colors.font = style.font;
+    }
+    return colors;
+}
+
 bool MainWindow::loadSkin(const std::wstring& path, std::wstring& err) {
     auto skin = std::make_shared<Skin>();
     if (!skin->loadFromPath(path, err)) return false;
@@ -207,6 +221,7 @@ bool MainWindow::loadSkin(const std::wstring& path, std::wstring& err) {
     skinPath_ = path;
     if (eqWin_) eqWin_->setSkin(skin_);
     if (plWin_) plWin_->setSkin(skin_);
+    LibraryWindow::setSkin(skin_, scale_, libraryColors(skin_.get()));
     applyRegion();
     render();
     // Persist the choice right away rather than waiting for a clean exit: settings were
@@ -245,6 +260,7 @@ void MainWindow::resizeWindowAndSurface() {
     applyRegion();
     if (eqWin_) eqWin_->setScale(scale_);
     if (plWin_) plWin_->setScale(scale_);
+    LibraryWindow::setSkin(skin_, scale_, libraryColors(skin_.get()));
     layoutDocked();
 }
 
@@ -922,9 +938,7 @@ LRESULT MainWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 wchar_t buf[MAX_PATH * 2] = {};
                 DragQueryFileW(drop, i, buf, MAX_PATH * 2);
                 std::wstring p(buf);
-                std::wstring ext = p.size() >= 4 ? p.substr(p.size() - 4) : L"";
-                for (auto& c : ext) c = static_cast<wchar_t>(towlower(c));
-                if (ext == L".wsz" || ext == L".zip") skinPath = p;
+                if (isSkinArchivePath(p)) skinPath = p;
                 else audio.push_back(std::move(p));
             }
             DragFinish(drop);
@@ -1495,12 +1509,7 @@ void MainWindow::openLibrary() {
     LibraryWindow::Callbacks cb;
     cb.addToPlaylist = [this](const std::vector<std::wstring>& paths) { addLibrarySongs(paths); };
     cb.directoriesChanged = [this](const std::vector<std::wstring>& dirs) { applyLibraryDirs(dirs); };
-    LibraryWindow::Colors colors;  // follows the skin's playlist colours (pledit.txt)
-    if (skin_) {
-        colors.background = skin_->playlistStyle().normalBg;
-        colors.text = skin_->playlistStyle().normal;
-    }
-    LibraryWindow::show(hwnd_, hinst_, *library_, std::move(cb), colors);
+    LibraryWindow::show(hwnd_, hinst_, *library_, std::move(cb), libraryColors(skin_.get()), skin_, scale_);
 }
 
 // Double-click in the library: append to the playlist, and start playing if nothing is playing.

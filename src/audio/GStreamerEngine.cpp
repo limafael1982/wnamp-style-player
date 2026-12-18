@@ -157,7 +157,10 @@ public:
     }
 
     void updateInfoFor(const std::wstring& path) override {
-        remote_ = isRemote(path);  // as in open(): a radio reached gaplessly must show its live song titles too
+        // Gapless: the previous track is still playing when this is called (about-to-finish), so the
+        // live-tag mode must only change once the new stream really starts (STREAM_START). Switching it now
+        // lets the old track's late tags overwrite the new track's info (the old song stayed on display).
+        pendingRemote_ = isRemote(path) ? 1 : 0;
         if (gchar* uri = uriFromPath(path)) { discover(uri, path); g_free(uri); }
     }
 
@@ -166,6 +169,7 @@ public:
         if (!uri) return false;
         discover(uri, path);
         remote_ = isRemote(path);
+        pendingRemote_ = -1;
         if (path.rfind(L"spotify:", 0) == 0) logAudio(std::string("open ") + uri);  // a track id, not a secret
         clearSpectrum();
         gst_element_set_state(playbin_, GST_STATE_NULL);
@@ -492,6 +496,14 @@ private:
                 engine->state_ = EngineState::Stopped;
                 engine->notify(EngineEvent::EndOfStream);
                 break;
+            case GST_MESSAGE_STREAM_START: {
+                const int pending = engine->pendingRemote_.exchange(-1);
+                if (pending >= 0 && engine->remote_ != (pending == 1)) {
+                    engine->remote_ = (pending == 1);
+                    engine->notify(EngineEvent::StreamTags);  // let the UI re-read the info for the new stream
+                }
+                break;
+            }
             case GST_MESSAGE_TAG:
                 engine->handleTagMessage(message);
                 break;
@@ -540,6 +552,7 @@ private:
     struct SpecFrame { gint64 arrived = 0; float mag[kSpectrumBands] = {}; };
     std::deque<SpecFrame> spectrumQueue_;
     std::atomic<bool> remote_{false};
+    std::atomic<int> pendingRemote_{-1};  // gapless: remote_ value to apply at STREAM_START; -1 = none
     int spectrumSampleRateHz_ = 44100;  // used only to place the bars; spectrum is linear over 0..Nyquist
     std::mutex infoMutex_;
     std::string nextUri_;

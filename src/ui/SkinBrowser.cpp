@@ -127,7 +127,7 @@ void paintPreview(State& st, HDC dc) {
     if (st.px.empty() || st.pw <= 0 || st.ph <= 0) {
         std::wstring msg = st.previewErr;
         if (msg.empty()) {
-            msg = L"No skins found.\nPut .wsz files or unpacked skin folders in:\n";
+            msg = L"No skins found.\nPut .wnskn/.wsz files or unpacked skin folders in:\n";
             for (const auto& dir : st.dirs) msg += L"\n" + dir;
         }
         SetBkMode(dc, TRANSPARENT);

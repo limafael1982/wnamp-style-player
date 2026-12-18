@@ -9,6 +9,7 @@
 
 #include "audio/Engine.h"
 #include "settings/Settings.h"
+#include "skin/Skin.h"
 #include "ui/MainWindow.h"
 
 namespace {
@@ -16,7 +17,7 @@ namespace {
 std::wstring pickSkin() {
     wchar_t buf[MAX_PATH * 2] = {};
     OPENFILENAMEW ofn{sizeof(ofn)};
-    ofn.lpstrFilter = L"Winamp skins (*.wsz;*.zip)\0*.wsz;*.zip\0All files\0*.*\0";
+    ofn.lpstrFilter = L"Wnamp / Winamp skins (*.wnskn;*.wsz;*.zip)\0*.wnskn;*.wsz;*.zip\0All files\0*.*\0";
     ofn.lpstrFile = buf;
     ofn.nMaxFile = MAX_PATH * 2;
     ofn.lpstrTitle = L"Choose a Winamp 2 skin";
@@ -29,13 +30,11 @@ bool exists(const std::wstring& path) {
     return !path.empty() && std::filesystem::exists(path, ec);
 }
 
-// A command-line argument is a skin if it is a .wsz/.zip or a folder holding main.bmp.
+// A command-line argument is a skin if it is a .wnskn/.wsz/.zip or a folder holding main.bmp.
 bool isSkinArg(const std::wstring& path) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    std::wstring ext = fs::path(path).extension().wstring();
-    for (auto& ch : ext) ch = static_cast<wchar_t>(towlower(ch));
-    if (ext == L".wsz" || ext == L".zip") return true;
+    if (isSkinArchivePath(path)) return true;
     return fs::is_directory(path, ec) && fs::exists(fs::path(path) / L"main.bmp", ec);
 }
 
@@ -45,7 +44,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);  // manifest also sets this
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
 
-    // Command line: skins (.wsz/.zip/folder with main.bmp) and media files/folders, in any order.
+    // Command line: skins (.wnskn/.wsz/.zip/folder with main.bmp) and media files/folders, in any order.
     std::wstring skinArg;
     std::vector<std::wstring> media;
     int argc = 0;
