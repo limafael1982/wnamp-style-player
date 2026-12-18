@@ -196,13 +196,13 @@ void applySelectedSkin(State& st) {
     updateSkinNameLabel(st);  // reflect the switch without disturbing the list's selection/scroll
 }
 
-// Lets the user pick a .wsz/.zip from anywhere on disk, copies it into the skins folder via
+// Lets the user pick a .wnskn/.wsz/.zip from anywhere on disk, copies it into the skins folder via
 // callbacks.importSkin (so it persists and shows up here on future opens), and applies it.
 void browseForSkin(State& st) {
     wchar_t buf[MAX_PATH * 2] = {};
     OPENFILENAMEW ofn{sizeof(ofn)};
     ofn.hwndOwner = st.hwnd;
-    ofn.lpstrFilter = L"Winamp skins\0*.wsz;*.zip\0All files\0*.*\0";
+    ofn.lpstrFilter = L"Wnamp / Winamp skins\0*.wnskn;*.wsz;*.zip\0All files\0*.*\0";
     ofn.lpstrFile = buf;
     ofn.nMaxFile = MAX_PATH * 2;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
@@ -423,7 +423,7 @@ void paintSkinPreview(State& st, HDC dc) {
     if (st.previewPx.empty() || st.previewW <= 0 || st.previewH <= 0) {
         std::wstring msg = st.previewErr;
         if (msg.empty()) {
-            msg = L"No skins found.\nPut .wsz files or unpacked skin folders in:\n";
+            msg = L"No skins found.\nPut .wnskn/.wsz files or unpacked skin folders in:\n";
             for (const auto& dir : st.skinDirs) msg += L"\n" + dir;
         }
         SetBkMode(dc, TRANSPARENT);

@@ -17,7 +17,7 @@ references for sprite layout/behavior — no code was copied from either.
   window (via `region.txt`), DPI-aware
 - Plays anything GStreamer can decode (MP3, FLAC, OGG, WAV, AAC, …), with gapless playback
   between tracks, plus shuffle and repeat
-- Drag and drop files or folders onto the main or playlist window to add them (drop a `.wsz`
+- Drag and drop files or folders onto the main or playlist window to add them (drop a `.wnskn`/`.wsz`
   skin to apply it)
 - Playlist window: add files/folders, remove, select all/none/invert, sort by title, file name
   or path, randomize or reverse the list, multi-select and drag-and-drop reordering;
@@ -29,7 +29,11 @@ references for sprite layout/behavior — no code was copied from either.
   and any direct stream URL (paste one from the clipboard)
 - Music library: a SQLite database of your music folders with instant search (see below)
 - Spotify (Premium): search and play tracks, browse your playlists or public ones (see below)
-- Skin browser for switching skins without restarting; add new `.wsz`/`.zip` skins from it
+- Skin browser for switching skins without restarting; add new `.wnskn`/`.wsz`/`.zip` skins from it
+- `.wnskn` skins (Wnamp's own format): a zip read like a `.wsz`, plus extra files. `library.bmp` (same layout as
+  `pledit.bmp`, plus search-box buttons; see `src/skin/SpritesLib.h`) makes the Library window draw its frame, title,
+  scroll bar, search box and rows from the skin, and `libfont.bmp` + `libfont.txt` give it its own bitmap font (capitals,
+  accented capitals; independent of `text.bmp`); skins without them get an ordinary window frame / system font. `python tools/make_library_skin.py SRC.wsz OUT.wnskn` builds one from a classic skin
 - Settings window (**Alt+S**) with Skin, Behavior, Library and Spotify pages
 - Optional system tray icon, *always on top*, and *keep running in the background when the
   window is closed*
@@ -122,7 +126,7 @@ refresh token is stored, encrypted with Windows DPAPI in `%APPDATA%\wnamp\spotif
 - `src/audio/` — the `IEngine` interface plus the GStreamer and null engine implementations.
   This is the **only** part of the codebase that includes GStreamer headers; the UI talks to
   engines only through `IEngine`.
-- `src/skin/` — `.wsz` loader (miniz + WIC), `region.txt` parser, sprite rectangles for every
+- `src/skin/` — `.wsz`/`.wnskn` loader (miniz + WIC), `region.txt` parser, sprite rectangles for every
   skin window.
 - `src/ui/` — the layered main window, equalizer, playlist, library, settings, radio, Spotify and skin
   browser windows.

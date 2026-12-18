@@ -26,14 +26,24 @@ struct PlaylistStyle {
     std::wstring font = L"Arial";
 };
 
+// The Library window's own bitmap font (libfont.bmp + libfont.txt in a .wnskn skin). Glyphs are cells of
+// cellW x cellH pixels, white ink on black; `cells` says which character is in which cell (column, row).
+// The font is independent of text.bmp.
+struct BitmapFont {
+    const Image* image = nullptr;
+    int cellW = 5, cellH = 9, spacing = 1;
+    std::map<wchar_t, POINT> cells;
+    bool valid() const { return image && image->valid() && !cells.empty() && cellW > 0 && cellH > 0; }
+};
+
 class Skin {
 public:
     Skin();
 
-    // Loads a .wsz (zip). Returns false and fills `err` on failure.
+    // Loads a .wsz/.wnskn (zip). Returns false and fills `err` on failure.
     bool loadFromFile(const std::wstring& path, std::wstring& err);
 
-    // Loads a .wsz/.zip file OR an unpacked skin directory (top folder plus one
+    // Loads a .wsz/.wnskn/.zip file OR an unpacked skin directory (top folder plus one
     // level of subfolders, case-insensitive file names, shallowest copy wins).
     bool loadFromPath(const std::wstring& path, std::wstring& err);
 
@@ -47,6 +57,9 @@ public:
     // Playlist colours/font (pledit.txt); defaults if the skin has none.
     const PlaylistStyle& playlistStyle() const { return plStyle_; }
 
+    // The Library window's bitmap font; valid() is false for skins that do not have one.
+    const BitmapFont* libraryFont() const { return &libFont_; }
+
     // viscolor.txt: 24 colours (0 = background, 1 = dots, 2..17 = spectrum bottom->top,
     // 18..22 = oscilloscope, 23 = peaks). Classic-looking defaults if the skin has none.
     const std::array<COLORREF, 24>& visColors() const { return visColors_; }
@@ -59,16 +72,21 @@ private:
     bool loadFromDirectory(const std::wstring& path, std::wstring& err);
 
     PlaylistStyle plStyle_;
+    BitmapFont libFont_;
     std::array<COLORREF, 24> visColors_{};
     std::map<std::wstring, Image> images_;
     std::map<std::string, std::vector<SkinPolygon>> regions_;
 };
+
+// True if `path` has a skin-archive extension (.wsz, .zip or .wnskn), case-insensitive.
+// .wnskn is the native Wnamp skin format: a zip like .wsz, plus extra files (see library.bmp).
+bool isSkinArchivePath(const std::wstring& path);
 
 // A skin found on disk (archive or unpacked folder).
 struct SkinEntry {
     std::wstring name, path;
 };
 
-// Lists .wsz/.zip files and sub-folders containing main.bmp inside `dirs`, sorted by
+// Lists .wsz/.wnskn/.zip files and sub-folders containing main.bmp inside `dirs`, sorted by
 // name (case-insensitive); duplicate names (case-insensitive) keep the first one found.
 std::vector<SkinEntry> listSkins(const std::vector<std::wstring>& dirs);

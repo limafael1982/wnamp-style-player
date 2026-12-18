@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cwctype>
 #include <array>
 #include <iterator>
@@ -196,6 +197,30 @@ const std::array<COLORREF, 24> kDefaultVisColors = {
     RGB(41, 148, 0),    RGB(24, 132, 8),    RGB(255, 255, 255), RGB(214, 214, 222),
     RGB(181, 189, 189), RGB(160, 170, 175), RGB(148, 156, 165), RGB(150, 150, 150)};
 
+// libfont.txt (UTF-8): [Font] / CellWidth=5 / CellHeight=9 / Spacing=1 / Row0=ABC... (one line per row of
+// cells, one character per cell).
+void parseLibFont(const std::string& text, BitmapFont& font) {
+    font.cells.clear();
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = lowerA(trim(line.substr(0, eq)));
+        const std::string value = line.substr(eq + 1);
+        if (key == "cellwidth") font.cellW = std::atoi(value.c_str());
+        else if (key == "cellheight") font.cellH = std::atoi(value.c_str());
+        else if (key == "spacing") font.spacing = std::atoi(value.c_str());
+        else if (key.size() > 3 && key.compare(0, 3, "row") == 0 &&
+                 std::all_of(key.begin() + 3, key.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) {
+            const int row = std::atoi(key.c_str() + 3);
+            int col = 0;
+            for (wchar_t ch : toWide(value)) font.cells[ch] = POINT{col++, row};
+        }
+    }
+}
+
 // viscolor.txt: one colour per line, "R,G,B" optionally followed by a comment.
 void parseVisColors(const std::string& text, std::array<COLORREF, 24>& out) {
     std::istringstream in(text);
@@ -237,6 +262,7 @@ void Skin::reset() {
     regions_.clear();
     plStyle_ = PlaylistStyle{};
     visColors_ = kDefaultVisColors;
+    libFont_ = BitmapFont{};
 }
 
 void Skin::ingest(const std::wstring& base, const uint8_t* data, size_t size) {
@@ -251,6 +277,8 @@ void Skin::ingest(const std::wstring& base, const uint8_t* data, size_t size) {
         parsePlaylistStyle(std::string(reinterpret_cast<const char*>(data), size), plStyle_);
     } else if (base == L"viscolor.txt") {
         parseVisColors(std::string(reinterpret_cast<const char*>(data), size), visColors_);
+    } else if (base == L"libfont.txt") {
+        parseLibFont(std::string(reinterpret_cast<const char*>(data), size), libFont_);
     }
 }
 
@@ -259,7 +287,13 @@ bool Skin::finish(std::wstring& err, const wchar_t* what) {
         err = std::wstring(what) + L" has no usable main.bmp.";
         return false;
     }
+    libFont_.image = image(L"libfont");  // the images are all loaded now; null if the skin has no such font
     return true;
+}
+
+bool isSkinArchivePath(const std::wstring& path) {
+    const std::wstring ext = lower(std::filesystem::path(path).extension().wstring());
+    return ext == L".wsz" || ext == L".wnskn" || ext == L".zip";
 }
 
 bool Skin::loadFromFile(const std::wstring& path, std::wstring& err) {
@@ -270,7 +304,7 @@ bool Skin::loadFromFile(const std::wstring& path, std::wstring& err) {
 
     mz_zip_archive zip{};
     if (!mz_zip_reader_init_mem(&zip, bytes.data(), bytes.size(), 0)) {
-        err = L"Not a valid zip/.wsz archive.";
+        err = L"Not a valid skin archive (.wsz/.wnskn/.zip).";
         return false;
     }
 
@@ -337,7 +371,7 @@ bool Skin::loadFromDirectory(const std::wstring& path, std::wstring& err) {
     for (const auto& [base, found] : best) {
         const std::wstring ext = fs::path(base).extension().wstring();
         const bool wanted = ext == L".bmp" || ext == L".png" || base == L"region.txt" ||
-                            base == L"pledit.txt" || base == L"viscolor.txt";
+                            base == L"pledit.txt" || base == L"viscolor.txt" || base == L"libfont.txt";
         if (!wanted) continue;
         std::vector<uint8_t> bytes;
         if (readFileBytes(found.path, bytes) && !bytes.empty()) ingest(base, bytes.data(), bytes.size());
@@ -373,7 +407,7 @@ std::vector<SkinEntry> listSkins(const std::vector<std::wstring>& dirs) {
             std::wstring name;
             if (it->is_regular_file(entryEc)) {
                 const std::wstring ext = lower(entryPath.extension().wstring());
-                if (ext != L".wsz" && ext != L".zip") continue;
+                if (!isSkinArchivePath(entryPath.wstring())) continue;
                 name = entryPath.stem().wstring();
             } else if (it->is_directory(entryEc)) {
                 if (!hasMainBmp(entryPath)) continue;

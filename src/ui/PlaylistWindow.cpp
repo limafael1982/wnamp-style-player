@@ -14,6 +14,7 @@
 #include <string>
 
 #include "playlist/PlaylistIo.h"
+#include "skin/Skin.h"
 #include "skin/SpritesPl.h"
 
 using namespace sprites_pl;
@@ -271,8 +272,7 @@ void PlaylistWindow::collectPath(const std::wstring& path, std::vector<std::wstr
                   [](const std::wstring& a, const std::wstring& b) { return lowerW(a) < lowerW(b); });
         out.insert(out.end(), found.begin(), found.end());
     } else {
-        const std::wstring ext = lowerW(std::filesystem::path(path).extension().wstring());
-        if (ext != L".wsz") out.push_back(path);  // skins are handled by the main window
+        if (!isSkinArchivePath(path)) out.push_back(path);  // skins are handled by the main window
     }
 }
 
