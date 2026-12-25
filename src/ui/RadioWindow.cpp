@@ -19,6 +19,12 @@ constexpr int kIdAppendBtn = 5;
 constexpr int kIdPlayBtn = 6;
 constexpr int kIdStatus = 7;
 
+// Which column a list is sorted by, chosen by clicking its header. -1 = original order.
+struct SortOrder {
+    int column = -1;
+    bool ascending = true;
+};
+
 struct State {
     HWND hwnd = nullptr;
     HFONT font = nullptr;
@@ -34,7 +40,9 @@ struct State {
     HWND status = nullptr;
 
     int tabIndex = 0;  // 0 = my stations, 1 = SomaFM
-    std::vector<radio::Station> stations;
+    std::vector<radio::Station> stations;  // the window's own copy, so sorting does not reorder Settings
+    SortOrder stationSort;
+    SortOrder somaSort;
 };
 
 std::unique_ptr<State> g_state;
@@ -133,7 +141,42 @@ void selectFirst(HWND list) {
     ListView_SetItemState(list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
 }
 
+// Case-insensitive, with numbers compared by value ("Radio 9" before "Radio 10").
+bool textLess(const std::wstring& a, const std::wstring& b) {
+    return CompareStringEx(LOCALE_NAME_USER_DEFAULT, LINGUISTIC_IGNORECASE | SORT_DIGITSASNUMBERS, a.c_str(), -1,
+                           b.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN;
+}
+
+// The vectors themselves are sorted (not just the rows), so row N is always element N.
+template <class Item, class Field>
+void sortBy(std::vector<Item>& items, const SortOrder& order, Field field) {
+    std::stable_sort(items.begin(), items.end(), [&](const Item& a, const Item& b) {
+        return order.ascending ? textLess(field(a), field(b)) : textLess(field(b), field(a));
+    });
+}
+
+void showSortArrow(HWND list, const SortOrder& order) {
+    const HWND header = ListView_GetHeader(list);
+    for (int i = 0; i < Header_GetItemCount(header); ++i) {
+        HDITEMW item{};
+        item.mask = HDI_FORMAT;
+        if (!Header_GetItem(header, i, &item)) continue;
+        item.fmt &= ~(HDF_SORTUP | HDF_SORTDOWN);
+        if (i == order.column) item.fmt |= order.ascending ? HDF_SORTUP : HDF_SORTDOWN;
+        Header_SetItem(header, i, &item);
+    }
+}
+
+void selectRow(HWND list, int row) {
+    ListView_SetItemState(list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    ListView_EnsureVisible(list, row, FALSE);
+}
+
 void fillStations(State& st) {
+    if (st.stationSort.column >= 0)
+        sortBy(st.stations, st.stationSort, [&](const radio::Station& s) -> const std::wstring& {
+            return st.stationSort.column == 0 ? s.title : s.url;
+        });
     ListView_DeleteAllItems(st.listStations);
     for (size_t i = 0; i < st.stations.size(); ++i)
         addRow(st.listStations, int(i), {&st.stations[i].title, &st.stations[i].url});
@@ -141,6 +184,10 @@ void fillStations(State& st) {
 }
 
 void fillSoma(State& st) {
+    if (st.somaSort.column >= 0)
+        sortBy(g_somaChannels, st.somaSort, [&](const net::RadioChannel& c) -> const std::wstring& {
+            return st.somaSort.column == 0 ? c.title : st.somaSort.column == 1 ? c.genre : c.description;
+        });
     ListView_DeleteAllItems(st.listSoma);
     for (size_t i = 0; i < g_somaChannels.size(); ++i) {
         const net::RadioChannel& c = g_somaChannels[i];
@@ -169,6 +216,30 @@ void loadSoma(State& st) {
                               }
                               updateButtons(*cur);
                           });
+}
+
+// A header click sorts by that column; a second click on it reverses the order. The selected row stays selected.
+void sortByColumn(State& st, int column) {
+    const HWND list = activeList(st);
+    SortOrder& order = st.tabIndex == 0 ? st.stationSort : st.somaSort;
+    order.ascending = order.column != column || !order.ascending;
+    order.column = column;
+
+    const int sel = ListView_GetNextItem(list, -1, LVNI_SELECTED);
+    std::wstring selected;  // the address identifies the row across the re-sort
+    if (st.tabIndex == 0) {
+        if (sel >= 0 && size_t(sel) < st.stations.size()) selected = st.stations[size_t(sel)].url;
+        fillStations(st);
+        for (size_t i = 0; i < st.stations.size(); ++i)
+            if (st.stations[i].url == selected) { selectRow(list, int(i)); break; }
+    } else {
+        if (sel >= 0 && size_t(sel) < g_somaChannels.size()) selected = g_somaChannels[size_t(sel)].playlistUrl;
+        fillSoma(st);
+        for (size_t i = 0; i < g_somaChannels.size(); ++i)
+            if (g_somaChannels[i].playlistUrl == selected) { selectRow(list, int(i)); break; }
+    }
+    showSortArrow(list, order);
+    updateButtons(st);
 }
 
 // Turns the selected row into a stream URL (a .pls/.m3u link has to be downloaded first) and plays or
@@ -291,6 +362,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             if (hdr->idFrom != UINT_PTR(kIdListStations) && hdr->idFrom != UINT_PTR(kIdListSoma)) break;
             if (hdr->code == LVN_ITEMCHANGED) updateButtons(*st);
+            else if (hdr->code == LVN_COLUMNCLICK) sortByColumn(*st, reinterpret_cast<const NMLISTVIEW*>(l)->iSubItem);
             else if (hdr->code == NM_DBLCLK) useSelected(*st, false);
             else if (hdr->code == LVN_KEYDOWN &&
                      reinterpret_cast<const NMLVKEYDOWN*>(l)->wVKey == VK_RETURN) useSelected(*st, false);
